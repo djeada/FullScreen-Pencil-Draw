@@ -720,7 +720,9 @@ void MainWindow::markOwnerDirty(const void *owner) {
 }
 
 void MainWindow::performUndo() {
-  if (!_undoRedoManager)
+  // Undoing underneath a drag would discard the item it replaces: the
+  // release then records a new action and clears the redo stack.
+  if (!_undoRedoManager || (_canvas && _canvas->hasDragInProgress()))
     return;
   commitGesturesBeforeHistory();
   if (_undoRedoManager->canUndo()) {
@@ -735,7 +737,9 @@ void MainWindow::performUndo() {
 }
 
 void MainWindow::performRedo() {
-  if (!_undoRedoManager)
+  // Undoing underneath a drag would discard the item it replaces: the
+  // release then records a new action and clears the redo stack.
+  if (!_undoRedoManager || (_canvas && _canvas->hasDragInProgress()))
     return;
   commitGesturesBeforeHistory();
   if (_undoRedoManager->canRedo()) {
@@ -1062,6 +1066,8 @@ void MainWindow::setupMenuBar() {
                SLOT(onZoomIn()));
   createAction(viewMenu, "Zoom &Out", QKeySequence::ZoomOut, this,
                SLOT(onZoomOut()));
+  createAction(viewMenu, "Zoom to &Fit", QKeySequence(Qt::SHIFT | Qt::Key_1),
+               _canvas, SLOT(zoomToFit()));
   createAction(viewMenu, "&Reset Zoom", QKeySequence(Qt::Key_0), this,
                SLOT(onZoomReset()));
   viewMenu->addSeparator();
@@ -1130,6 +1136,21 @@ void MainWindow::setupMenuBar() {
 
   // Edit menu - add lock/unlock after other edit items
   editMenu->addSeparator();
+  // The canvas context menu advertises these; they need window-wide actions.
+  QMenu *arrangeMenu = editMenu->addMenu("Arran&ge");
+  createAction(arrangeMenu, "Bring to &Front",
+               QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_BracketRight),
+               _canvas, SLOT(bringToFront()));
+  createAction(arrangeMenu, "Bring For&ward",
+               QKeySequence(Qt::CTRL | Qt::Key_BracketRight), _canvas,
+               SLOT(bringForward()));
+  createAction(arrangeMenu, "Send Back&ward",
+               QKeySequence(Qt::CTRL | Qt::Key_BracketLeft), _canvas,
+               SLOT(sendBackward()));
+  createAction(arrangeMenu, "Send to &Back",
+               QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_BracketLeft),
+               _canvas, SLOT(sendToBack()));
+
   createAction(editMenu, "&Lock Selected", QKeySequence(Qt::CTRL | Qt::Key_L),
                _canvas, SLOT(lockSelectedItems()));
   createAction(editMenu, "&Unlock All",
@@ -1297,7 +1318,7 @@ void MainWindow::setupMenuBar() {
         box.setWindowTitle(tr("Keyboard Shortcuts"));
         box.setTextFormat(Qt::RichText);
         box.setText(tr(
-            "<table cellspacing='4'>"
+            "<table width='760'><tr><td><table cellspacing='4'>"
             "<tr><td colspan='2'><b>Tools</b></td></tr>"
             "<tr><td>P / I</td><td>Pen / Highlighter</td></tr>"
             "<tr><td>E / Shift+E</td><td>Object Eraser / Pixel Eraser</td></tr>"
@@ -1311,21 +1332,38 @@ void MainWindow::setupMenuBar() {
             "<tr><td>S or V / Shift+S</td><td>Select / Lasso</td></tr>"
             "<tr><td>H / K</td><td>Pan / Color</td></tr>"
             "<tr><td>[ / ]</td><td>Brush size</td></tr>"
-            "<tr><td>Enter / Esc</td><td>Finish / cancel a path</td></tr>"
+            "<tr><td>Enter / Esc</td><td>Finish a path / cancel a drag or "
+            "path</td></tr>"
+            "<tr><td colspan='2'><b>While drawing and selecting</b></td></tr>"
+            "<tr><td>Shift+drag</td><td>Square, circle, 15\u00B0 lines; "
+            "move on one axis</td></tr>"
+            "<tr><td>Alt+drag</td><td>Rectangle / circle from the "
+            "centre</td></tr>"
+            "<tr><td>Shift+click</td><td>Add to / remove from "
+            "selection</td></tr>"
+            "<tr><td>Arrows / Shift+Arrows</td><td>Move selection by 1 / "
+            "5</td></tr>"
+            "<tr><td>Double-click</td><td>Type text on empty canvas "
+            "(Select tool)</td></tr>"
+            "</table></td><td width='24'></td><td><table cellspacing='4'>"
             "<tr><td colspan='2'><b>View</b></td></tr>"
             "<tr><td>G / Shift+G</td><td>Grid / Snap to grid</td></tr>"
             "<tr><td>B</td><td>Filled shapes</td></tr>"
             "<tr><td>Ctrl+Scroll, + / - / 0</td><td>Zoom</td></tr>"
+            "<tr><td>Shift+1</td><td>Zoom to fit</td></tr>"
+            "<tr><td>Middle-drag, Space+drag</td><td>Pan</td></tr>"
             "<tr><td colspan='2'><b>Edit and file</b></td></tr>"
             "<tr><td>Ctrl+Z / Ctrl+Y</td><td>Undo / Redo</td></tr>"
             "<tr><td>Ctrl+C / X / V / D</td><td>Copy / Cut / Paste / "
             "Duplicate</td></tr>"
             "<tr><td>Ctrl+G / Ctrl+Shift+U</td><td>Group / Ungroup</td></tr>"
+            "<tr><td>Ctrl+] / Ctrl+[</td><td>Bring forward / Send backward "
+            "(add Shift: to front / back)</td></tr>"
             "<tr><td>Ctrl+L / Ctrl+Shift+L</td><td>Lock / Unlock all</td></tr>"
             "<tr><td>Ctrl+S / Ctrl+Shift+S</td><td>Save / Save As</td></tr>"
             "<tr><td>Ctrl+E</td><td>Export</td></tr>"
             "<tr><td>Ctrl+Shift+N</td><td>New layer</td></tr>"
-            "</table>"));
+            "</table></td></tr></table>"));
         box.exec();
       });
   shortcutsAction->setShortcut(QKeySequence(Qt::Key_F1));

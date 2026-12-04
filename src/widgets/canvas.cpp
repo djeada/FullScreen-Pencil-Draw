@@ -1270,7 +1270,237 @@ bool Canvas::finishActiveGesture() {
   return true;
 }
 
+// Shift snaps a line to 15 degree steps.
+static QPointF constrainedLineEnd(const QPointF &start, const QPointF &end) {
+  QLineF line(start, end);
+  line.setAngle(qRound(line.angle() / 15.0) * 15.0);
+  return line.p2();
+}
+
+QPointF Canvas::updateShapePreview(const QPointF &end,
+                                   Qt::KeyboardModifiers modifiers) {
+  const bool constrain = modifiers & Qt::ShiftModifier;
+  if (currentShape_ == Line || currentShape_ == Arrow) {
+    const QPointF tip = constrain ? constrainedLineEnd(startPoint_, end) : end;
+    if (auto *line = dynamic_cast<QGraphicsLineItem *>(tempShapeItem_))
+      line->setLine(QLineF(startPoint_, tip));
+    return tip;
+  }
+  QPointF delta = end - startPoint_;
+  if (constrain) {
+    const qreal side = qMax(qAbs(delta.x()), qAbs(delta.y()));
+    delta =
+        QPointF(std::copysign(side, delta.x()), std::copysign(side, delta.y()));
+  }
+  const QPointF corner = startPoint_ + delta;
+  const QPointF anchor =
+      (modifiers & Qt::AltModifier) ? startPoint_ - delta : startPoint_;
+  const QRectF rect = QRectF(anchor, corner).normalized();
+  if (auto *box = dynamic_cast<QGraphicsRectItem *>(tempShapeItem_))
+    box->setRect(rect);
+  else if (auto *ellipse = dynamic_cast<QGraphicsEllipseItem *>(tempShapeItem_))
+    ellipse->setRect(rect);
+  return corner;
+}
+
+void Canvas::panBy(const QPoint &viewDelta) {
+  horizontalScrollBar()->setValue(horizontalScrollBar()->value() -
+                                  viewDelta.x());
+  verticalScrollBar()->setValue(verticalScrollBar()->value() - viewDelta.y());
+}
+
+bool Canvas::isTyping() const {
+  // A text item keeps scene focus after editing ends, so focus alone does
+  // not mean the user is typing.
+  for (QGraphicsItem *item = scene_ ? scene_->focusItem() : nullptr; item;
+       item = item->parentItem()) {
+    if (auto *text = dynamic_cast<LatexTextItem *>(item))
+      return text->isEditing();
+    if (auto *mermaid = dynamic_cast<MermaidTextItem *>(item))
+      return mermaid->isEditing();
+    if (dynamic_cast<QGraphicsProxyWidget *>(item) && !item->parentItem())
+      return true;
+    if (auto *plain = dynamic_cast<QGraphicsTextItem *>(item))
+      return plain->textInteractionFlags() & Qt::TextEditable;
+  }
+  return false;
+}
+
+bool Canvas::nudgeSelection(const QKeyEvent *event) {
+  if ((currentShape_ != Selection && currentShape_ != LassoSelection) ||
+      !scene_ || isTyping() || leftButtonDown_ ||
+      (event->modifiers() &
+       (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)))
+    return false;
+  const qreal step = (event->modifiers() & Qt::ShiftModifier) ? 5.0 : 1.0;
+  QPointF delta;
+  switch (event->key()) {
+  case Qt::Key_Left:
+    delta.rx() = -step;
+    break;
+  case Qt::Key_Right:
+    delta.rx() = step;
+    break;
+  case Qt::Key_Up:
+    delta.ry() = -step;
+    break;
+  case Qt::Key_Down:
+    delta.ry() = step;
+    break;
+  default:
+    return false;
+  }
+  ItemStore *store = itemStore();
+  if (!store)
+    return false;
+  QList<QPair<ItemId, QGraphicsItem *>> targets;
+  for (QGraphicsItem *item : scene_->selectedItems()) {
+    if (!(item->flags() & QGraphicsItem::ItemIsMovable) || isItemLocked(item))
+      continue;
+    const ItemId id = store->idForItem(item);
+    if (id.isValid())
+      targets.append({id, item});
+  }
+  if (targets.isEmpty())
+    return false;
+
+  // Key repeat extends the previous step as long as nothing else (undo,
+  // another selection) has touched the same objects.
+  const bool extend =
+      event->isAutoRepeat() && nudge_ &&
+      nudge_->positions.size() == targets.size() &&
+      std::all_of(targets.cbegin(), targets.cend(), [this](const auto &t) {
+        return nudge_->positions.contains(t.first) &&
+               nudge_->positions.value(t.first).second == t.second->pos();
+      });
+  if (!extend) {
+    nudge_ = std::make_shared<Nudge>();
+    for (const auto &t : targets)
+      nudge_->positions.insert(t.first, {t.second->pos(), t.second->pos()});
+  }
+  for (const auto &t : targets) {
+    t.second->moveBy(delta.x(), delta.y());
+    nudge_->positions[t.first].second = t.second->pos();
+  }
+  if (!extend) {
+    QPointer<ItemStore> guard = store;
+    const std::shared_ptr<Nudge> state = nudge_;
+    auto apply = [guard, state](bool after) {
+      for (auto it = state->positions.cbegin(); it != state->positions.cend();
+           ++it)
+        if (QGraphicsItem *item = guard ? guard->item(it.key()) : nullptr)
+          item->setPos(after ? it.value().second : it.value().first);
+    };
+    addAction(std::make_unique<CallbackAction>(
+        tr("Move"), [apply]() { apply(false); }, [apply]() { apply(true); }));
+  }
+  updateTransformHandles();
+  emit canvasModified();
+  return true;
+}
+
+void Canvas::keyReleaseEvent(QKeyEvent *event) {
+  if (event && event->key() == Qt::Key_Space && !event->isAutoRepeat() &&
+      spaceHeld_) {
+    spaceHeld_ = false;
+    if (viewPanButton_ == Qt::NoButton)
+      viewport()->unsetCursor();
+    event->accept();
+    return;
+  }
+  QGraphicsView::keyReleaseEvent(event);
+}
+
+void Canvas::focusOutEvent(QFocusEvent *event) {
+  // The Space release would go elsewhere and leave panning stuck on.
+  if (spaceHeld_) {
+    spaceHeld_ = false;
+    viewport()->unsetCursor();
+  }
+  QGraphicsView::focusOutEvent(event);
+}
+
+void Canvas::zoomToFit() {
+  QRectF bounds = visibleBounds(documentItems());
+  if (bounds.isEmpty()) {
+    zoomReset();
+    return;
+  }
+  bounds.adjust(-40, -40, 40, 40);
+  fitRectInView(bounds);
+  if (currentZoom_ > 1.0) {
+    resetTransform();
+    currentZoom_ = 1.0;
+    centerOn(bounds.center());
+    emit zoomChanged(100.0);
+    updateTransformHandles();
+  }
+}
+
+bool Canvas::hasDragInProgress() const {
+  return leftButtonDown_ && !ignoreUntilRelease_ &&
+         (tempShapeItem_ || currentPath_ || lassoDrawing_ || wireTempPath_ ||
+          rasterStrokeActive_ || eraserStrokeAction_ || pixelEraseActive_ ||
+          trackingSelectionMove_ || !preTransformStates_.isEmpty());
+}
+
+bool Canvas::cancelDrag() {
+  if (!hasDragInProgress())
+    return false;
+  if (ItemStore *store = itemStore()) {
+    if (trackingSelectionMove_) {
+      for (auto it = selectionMoveStartPositions_.cbegin();
+           it != selectionMoveStartPositions_.cend(); ++it)
+        if (QGraphicsItem *item = store->item(it.key()))
+          item->setPos(it.value());
+    }
+    for (const ItemPreTransformState &state : preTransformStates_) {
+      QGraphicsItem *item = store->item(state.id);
+      if (!item)
+        continue;
+      if (auto *text = dynamic_cast<LatexTextItem *>(item))
+        text->setFont(state.font);
+      item->setTransform(state.transform);
+      item->setPos(state.pos);
+    }
+  }
+  trackingSelectionMove_ = false;
+  selectionMoveStartPositions_.clear();
+  preTransformStates_.clear();
+  endEraseStroke(true);
+  endPixelErase(true);
+  endRasterStroke(true);
+
+  for (QGraphicsItem **preview :
+       {&tempShapeItem_, reinterpret_cast<QGraphicsItem **>(&currentPath_),
+        reinterpret_cast<QGraphicsItem **>(&lassoPathItem_),
+        reinterpret_cast<QGraphicsItem **>(&wireTempPath_)}) {
+    if (*preview) {
+      if (scene_)
+        scene_->removeItem(*preview);
+      delete *preview;
+      *preview = nullptr;
+    }
+  }
+  lassoPoints_.clear();
+  lassoDrawing_ = false;
+  wireSrcElem_ = nullptr;
+  wireSrcPin_ = -1;
+  pointBuffer_.clear();
+  pressureBuffer_.clear();
+  pressureCommitted_ = QPainterPath();
+  hasActiveSnap_ = false;
+  ignoreUntilRelease_ = true;
+  for (TransformHandleItem *handle : transformHandles_)
+    if (handle)
+      handle->updateHandles();
+  viewport()->update();
+  return true;
+}
+
 bool Canvas::cancelActiveGesture() {
+  if (cancelDrag())
+    return true;
   if (!activePathTool_ || !activePathTool_->hasActiveGesture()) {
     return false;
   }
@@ -1346,6 +1576,23 @@ void Canvas::setPenColor(const QColor &color) {
   if (fillBrush_.style() == Qt::SolidPattern) {
     fillBrush_.setColor(newColor);
   }
+  if (isSelectionTool()) {
+    // Only the hue: the opacity control owns translucency.
+    QColor picked = color;
+    picked.setAlpha(255);
+    restyleSelection(QString(), [picked](Style &style) {
+      auto withHue = [&picked](const QColor &previous) {
+        QColor result = picked;
+        result.setAlpha(previous.alpha());
+        return result;
+      };
+      if (style.text.isValid())
+        style.text = withHue(style.text);
+      style.pen.setColor(withHue(style.pen.color()));
+      if (style.brush.style() != Qt::NoBrush)
+        style.brush.setColor(withHue(style.brush.color()));
+    });
+  }
   emit colorChanged(color);
 }
 
@@ -1354,6 +1601,20 @@ void Canvas::setOpacity(int opacity) {
   QColor color = currentPen_.color();
   color.setAlpha(currentOpacity_);
   currentPen_.setColor(color);
+  if (isSelectionTool()) {
+    const int alpha = currentOpacity_;
+    restyleSelection(QStringLiteral("opacity"), [alpha](Style &style) {
+      auto faded = [alpha](QColor c) {
+        c.setAlpha(alpha);
+        return c;
+      };
+      if (style.text.isValid())
+        style.text = faded(style.text);
+      style.pen.setColor(faded(style.pen.color()));
+      if (style.brush.style() != Qt::NoBrush)
+        style.brush.setColor(faded(style.brush.color()));
+    });
+  }
   emit opacityChanged(currentOpacity_);
 }
 
@@ -1367,6 +1628,12 @@ void Canvas::increaseBrushSize() {
       eraserPreview_->setRect(eraserPreview_->rect().x(),
                               eraserPreview_->rect().y(), eraserPen_.width(),
                               eraserPen_.width());
+    if (isSelectionTool())
+      restyleSelection(QStringLiteral("width"), [newSize](Style &style) {
+        // Text has no stroke; its pen is left alone.
+        if (!style.text.isValid())
+          style.pen.setWidthF(newSize);
+      });
     emit brushSizeChanged(newSize);
   }
 }
@@ -1382,6 +1649,12 @@ void Canvas::decreaseBrushSize() {
       eraserPreview_->setRect(eraserPreview_->rect().x(),
                               eraserPreview_->rect().y(), eraserPen_.width(),
                               eraserPen_.width());
+    if (isSelectionTool())
+      restyleSelection(QStringLiteral("width"), [newSize](Style &style) {
+        // Text has no stroke; its pen is left alone.
+        if (!style.text.isValid())
+          style.pen.setWidthF(newSize);
+      });
     emit brushSizeChanged(newSize);
   }
 }
@@ -1508,6 +1781,8 @@ void Canvas::newCanvas(int width, int height, const QColor &bgColor) {
 }
 
 void Canvas::undoLastAction() {
+  if (hasDragInProgress())
+    return;
   if (undoRedoManager_) {
     undoRedoManager_->undo();
   } else if (!undoStack_.empty()) {
@@ -1520,6 +1795,8 @@ void Canvas::undoLastAction() {
 }
 
 void Canvas::redoLastAction() {
+  if (hasDragInProgress())
+    return;
   if (undoRedoManager_) {
     undoRedoManager_->redo();
   } else if (!redoStack_.empty()) {
@@ -1577,6 +1854,10 @@ void Canvas::wheelEvent(QWheelEvent *event) {
       wheelZoomAccum_ += 120;
       zoomOut();
     }
+    event->accept();
+  } else if (event->modifiers() & Qt::ShiftModifier) {
+    const QPoint angle = event->angleDelta();
+    panBy(QPoint((angle.y() ? angle.y() : angle.x()) / 2, 0));
     event->accept();
   } else
     QGraphicsView::wheelEvent(event);
@@ -3567,11 +3848,27 @@ void Canvas::mousePressEvent(QMouseEvent *event) {
     return;
   }
 
+  if (viewPanButton_ != Qt::NoButton)
+    return; // nothing else starts while the view is being dragged
+  if (event->button() == Qt::MiddleButton ||
+      (event->button() == Qt::LeftButton && spaceHeld_)) {
+    if (!hasDragInProgress()) {
+      viewPanButton_ = event->button();
+      lastPanPoint_ = event->pos();
+      viewport()->setCursor(Qt::ClosedHandCursor);
+    }
+    event->accept();
+    return;
+  }
+
   // Only handle left-click for tool actions; right-click is for context menu
   if (event->button() != Qt::LeftButton) {
     QGraphicsView::mousePressEvent(event);
     return;
   }
+
+  leftButtonDown_ = true;
+  ignoreUntilRelease_ = false;
 
   QPointF sp = mapToScene(event->pos());
   // Apply snapping for shape tools
@@ -3610,7 +3907,23 @@ void Canvas::mousePressEvent(QMouseEvent *event) {
                     ? QGraphicsView::NoDrag
                     : QGraphicsView::RubberBandDrag);
 
-    QGraphicsView::mousePressEvent(event);
+    // Shift adds to / removes from the selection. Qt only knows Ctrl for
+    // this, so toggle items here and pass Shift+rubber-band on as Ctrl.
+    const bool shiftSelect = event->modifiers() & Qt::ShiftModifier;
+    if (shiftSelect && !clickedTransformHandle && interactionItem) {
+      interactionItem->setSelected(!interactionItem->isSelected());
+      ignoreUntilRelease_ = true;
+      return;
+    }
+    if (shiftSelect && !clickedTransformHandle) {
+      QMouseEvent extend(event->type(), event->position(),
+                         event->globalPosition(), event->button(),
+                         event->buttons(),
+                         event->modifiers() | Qt::ControlModifier);
+      QGraphicsView::mousePressEvent(&extend);
+    } else {
+      QGraphicsView::mousePressEvent(event);
+    }
 
     if (clickedTransformHandle) {
       return;
@@ -3931,6 +4244,22 @@ void Canvas::mouseMoveEvent(QMouseEvent *event) {
     QGraphicsView::mouseMoveEvent(event);
     return;
   }
+  if (viewPanButton_ != Qt::NoButton) {
+    if (event->buttons() & viewPanButton_) {
+      const QPoint delta = event->pos() - lastPanPoint_.toPoint();
+      lastPanPoint_ = event->pos();
+      panBy(delta);
+      return;
+    }
+    viewPanButton_ = Qt::NoButton; // release lost
+    viewport()->unsetCursor();
+  }
+  if (!(event->buttons() & Qt::LeftButton)) {
+    leftButtonDown_ = false; // also covers a release lost to Alt-Tab
+    ignoreUntilRelease_ = false;
+  } else if (ignoreUntilRelease_) {
+    return;
+  }
   QPointF cp = mapToScene(event->pos());
   // Apply snapping for shape tools during drawing
   if ((snapToGrid_ || snapToObject_) &&
@@ -3976,6 +4305,22 @@ void Canvas::mouseMoveEvent(QMouseEvent *event) {
 
   if (currentShape_ == Selection) {
     QGraphicsView::mouseMoveEvent(event);
+    // Shift keeps a move horizontal or vertical. Qt recomputes positions
+    // from the drag origin each time, so releasing Shift undoes the lock.
+    if (trackingSelectionMove_ && (event->buttons() & Qt::LeftButton) &&
+        (event->modifiers() & Qt::ShiftModifier) && itemStore()) {
+      for (auto it = selectionMoveStartPositions_.cbegin();
+           it != selectionMoveStartPositions_.cend(); ++it) {
+        QGraphicsItem *item = itemStore()->item(it.key());
+        if (!item)
+          continue;
+        const QPointF moved = item->pos() - it.value();
+        if (qAbs(moved.x()) >= qAbs(moved.y()))
+          item->setPos(item->pos().x(), it.value().y());
+        else
+          item->setPos(it.value().x(), item->pos().y());
+      }
+    }
     // Update handle positions AFTER Qt has moved the items (via
     // QGraphicsView::mouseMoveEvent).  The sceneEventFilter alone is
     // insufficient because it fires BEFORE the item position changes.
@@ -4027,16 +4372,13 @@ void Canvas::mouseMoveEvent(QMouseEvent *event) {
     updateEraserPreview(cp);
     break;
   case Rectangle:
+  case Circle:
+  case Line:
+  case Arrow:
     // Only reshape while the left button is actually held; otherwise a lost
     // release would make the preview follow the cursor forever.
     if (tempShapeItem_ && (event->buttons() & Qt::LeftButton))
-      static_cast<QGraphicsRectItem *>(tempShapeItem_)
-          ->setRect(QRectF(startPoint_, cp).normalized());
-    break;
-  case Arrow:
-    if (tempShapeItem_ && (event->buttons() & Qt::LeftButton))
-      static_cast<QGraphicsLineItem *>(tempShapeItem_)
-          ->setLine(QLineF(startPoint_, cp));
+      updateShapePreview(cp, event->modifiers());
     break;
   case Wire: {
     // Update pin-highlight ring
@@ -4099,16 +4441,6 @@ void Canvas::mouseMoveEvent(QMouseEvent *event) {
       }
     }
     break;
-  case Circle:
-    if (tempShapeItem_ && (event->buttons() & Qt::LeftButton))
-      static_cast<QGraphicsEllipseItem *>(tempShapeItem_)
-          ->setRect(QRectF(startPoint_, cp).normalized());
-    break;
-  case Line:
-    if (tempShapeItem_ && (event->buttons() & Qt::LeftButton))
-      static_cast<QGraphicsLineItem *>(tempShapeItem_)
-          ->setLine(QLineF(startPoint_, cp));
-    break;
   default:
     QGraphicsView::mouseMoveEvent(event);
     break;
@@ -4122,12 +4454,34 @@ void Canvas::mouseReleaseEvent(QMouseEvent *event) {
     QGraphicsView::mouseReleaseEvent(event);
     return;
   }
+  if (viewPanButton_ != Qt::NoButton) {
+    if (event->button() == viewPanButton_) {
+      viewPanButton_ = Qt::NoButton;
+      if (spaceHeld_)
+        viewport()->setCursor(Qt::OpenHandCursor);
+      else
+        viewport()->unsetCursor();
+    }
+    return;
+  }
   // Only finish tool gestures for the button that started them; a
   // right/middle-button release must not commit an in-progress drawing.
   if (event->button() != Qt::LeftButton) {
     QGraphicsView::mouseReleaseEvent(event);
     return;
   }
+  leftButtonDown_ = false;
+  if (ignoreUntilRelease_) {
+    ignoreUntilRelease_ = false;
+    if (currentShape_ == Selection) {
+      // Lets Qt (and a transform handle) drop their mouse grab.
+      QGraphicsView::mouseReleaseEvent(event);
+      setDragMode(QGraphicsView::RubberBandDrag);
+      updateTransformHandles();
+    }
+    return;
+  }
+
   QPointF ep = mapToScene(event->pos());
   // Apply snapping for shape tools
   if ((snapToGrid_ || snapToObject_) &&
@@ -4221,6 +4575,8 @@ void Canvas::mouseReleaseEvent(QMouseEvent *event) {
     return;
   }
   if (currentShape_ == Arrow && tempShapeItem_) {
+    if (event->modifiers() & Qt::ShiftModifier)
+      ep = constrainedLineEnd(startPoint_, ep);
     // tempShapeItem_ added with addItem - removeItem doesn't delete, so we
     // delete manually
     scene_->removeItem(tempShapeItem_);
@@ -4350,6 +4706,25 @@ void Canvas::mouseDoubleClickEvent(QMouseEvent *event) {
     event->accept();
     return;
   }
+  // Double-click on empty canvas types there, without switching tools.
+  if (currentShape_ == Selection && event->button() == Qt::LeftButton &&
+      !selectableCanvasItemNearViewportPos(event->pos(),
+                                           SELECTION_FALLBACK_RADIUS_PX)) {
+    QGraphicsItem *hit = itemAt(event->pos());
+    const bool onHandle = hit && hit->type() == TransformHandleItem::Type;
+    while (hit && !dynamic_cast<LatexTextItem *>(hit) &&
+           !dynamic_cast<MermaidTextItem *>(hit))
+      hit = hit->parentItem();
+    if (!hit && !onHandle) {
+      finishInlineEditing();
+      if (activeLayerAcceptsNewItems()) {
+        scene_->clearSelection();
+        createTextItem(mapToScene(event->pos()));
+      }
+      event->accept();
+      return;
+    }
+  }
   // A fast second click arrives as a double-click. Only the selection tools
   // give it a meaning (editing text/diagrams); for drawing tools handle it
   // as a new press, or quick successive strokes/shapes would be dropped.
@@ -4390,6 +4765,20 @@ void Canvas::keyPressEvent(QKeyEvent *event) {
       event->accept();
       return;
     }
+  }
+  if (event->key() == Qt::Key_Space && event->modifiers() == Qt::NoModifier &&
+      scene_ && !isTyping()) {
+    if (!event->isAutoRepeat()) {
+      spaceHeld_ = true;
+      if (!hasDragInProgress())
+        viewport()->setCursor(Qt::OpenHandCursor);
+    }
+    event->accept();
+    return;
+  }
+  if (nudgeSelection(event)) {
+    event->accept();
+    return;
   }
   QGraphicsView::keyPressEvent(event);
 }
@@ -4777,9 +5166,11 @@ void Canvas::beginEraseStroke() {
     eraserStrokeAction_ = std::make_unique<CompositeAction>();
 }
 
-void Canvas::endEraseStroke() {
+void Canvas::endEraseStroke(bool discard) {
   if (eraserStrokeAction_) {
-    if (!eraserStrokeAction_->isEmpty()) {
+    if (discard) {
+      eraserStrokeAction_->undo();
+    } else if (!eraserStrokeAction_->isEmpty()) {
       addAction(std::move(eraserStrokeAction_));
       emit canvasModified();
     }
@@ -5034,7 +5425,7 @@ void Canvas::pixelEraseAt(const QPointF &scenePos) {
   }
 }
 
-void Canvas::endPixelErase() {
+void Canvas::endPixelErase(bool discard) {
   if (!pixelEraseActive_)
     return;
   pixelEraseActive_ = false;
@@ -5059,7 +5450,9 @@ void Canvas::endPixelErase() {
   }
   pixelEraseTargets_.clear();
   // The whole drag is one undo step.
-  if (!composite->isEmpty()) {
+  if (discard) {
+    composite->undo();
+  } else if (!composite->isEmpty()) {
     addAction(std::move(composite));
     emit canvasModified();
   }
@@ -5116,7 +5509,7 @@ void Canvas::continueRasterStroke(const QPointF &scenePos) {
   rasterStrokeLast_ = local;
 }
 
-void Canvas::endRasterStroke() {
+void Canvas::endRasterStroke(bool discard) {
   if (!rasterStrokeActive_)
     return;
   rasterStrokeActive_ = false;
@@ -5126,6 +5519,15 @@ void Canvas::endRasterStroke() {
   if (!raster || !raster->surface().isRecording())
     return;
   RasterTileDiff diff = raster->surface().endEdit();
+  if (discard) {
+    if (rasterStrokeCreated_ && sceneController_)
+      sceneController_->removeItem(raster, false);
+    else if (!diff.isEmpty())
+      PixelEditAction(rasterStrokeItemId_, itemStore(), std::move(diff),
+                      tr("Paint"))
+          .undo();
+    return;
+  }
   if (diff.isEmpty() && !rasterStrokeCreated_)
     return;
   auto composite = std::make_unique<CompositeAction>();
@@ -5357,6 +5759,25 @@ void Canvas::contextMenuEvent(QContextMenuEvent *event) {
   if (!scene_) {
     QGraphicsView::contextMenuEvent(event);
     return;
+  }
+
+  // The menu must act on what was right-clicked, not on an earlier selection.
+  if (event->reason() == QContextMenuEvent::Mouse &&
+      (currentShape_ == Selection || currentShape_ == LassoSelection)) {
+    if (QGraphicsItem *hit = selectableCanvasItemAtViewportPos(event->pos())) {
+      if (!hit->isSelected()) {
+        scene_->clearSelection();
+        hit->setSelected(true);
+      }
+    } else {
+      const QPointF pos = mapToScene(event->pos());
+      const QList<QGraphicsItem *> selected = scene_->selectedItems();
+      if (std::none_of(selected.cbegin(), selected.cend(),
+                       [&pos](QGraphicsItem *item) {
+                         return item->sceneBoundingRect().contains(pos);
+                       }))
+        scene_->clearSelection();
+    }
   }
 
   QMenu contextMenu(this);
@@ -6400,6 +6821,143 @@ void Canvas::alignSelectedItems() {
   emit canvasModified();
 }
 
+// The part of @p top reached by following @p childPath.
+static QGraphicsItem *partAt(QGraphicsItem *top, const QList<int> &childPath) {
+  for (int index : childPath) {
+    if (!top)
+      return nullptr;
+    top = top->childItems().value(index);
+  }
+  return top;
+}
+
+void Canvas::restyleSelection(const QString &kind,
+                              const std::function<void(Style &)> &change) {
+  ItemStore *store = itemStore();
+  if (!scene_ || !store)
+    return;
+
+  auto read = [](QGraphicsItem *item, Style &style) {
+    if (auto *text = dynamic_cast<LatexTextItem *>(item))
+      style.text = text->textColor();
+    else if (auto *plain = dynamic_cast<QGraphicsTextItem *>(item))
+      style.text = plain->defaultTextColor();
+    else if (auto *onPath = dynamic_cast<TextOnPathItem *>(item))
+      style.text = onPath->textColor();
+    else if (auto *shape = dynamic_cast<QAbstractGraphicsShapeItem *>(item)) {
+      style.pen = shape->pen();
+      style.brush = shape->brush();
+    } else if (auto *line = dynamic_cast<QGraphicsLineItem *>(item))
+      style.pen = line->pen();
+    else
+      return false;
+    return true;
+  };
+  auto write = [](QGraphicsItem *item, const Style &style) {
+    if (auto *text = dynamic_cast<LatexTextItem *>(item))
+      text->setTextColor(style.text);
+    else if (auto *plain = dynamic_cast<QGraphicsTextItem *>(item))
+      plain->setDefaultTextColor(style.text);
+    else if (auto *onPath = dynamic_cast<TextOnPathItem *>(item))
+      onPath->setTextColor(style.text);
+    else if (auto *shape = dynamic_cast<QAbstractGraphicsShapeItem *>(item)) {
+      shape->setPen(style.pen);
+      shape->setBrush(style.brush);
+    } else if (auto *line = dynamic_cast<QGraphicsLineItem *>(item))
+      line->setPen(style.pen);
+  };
+  auto same = [](const Style &a, const Style &b) {
+    return a.pen == b.pen && a.brush == b.brush && a.text == b.text;
+  };
+
+  // Every styleable part of the selection, looking into groups. Wires keep
+  // their own look.
+  QList<Restyle::Part> parts;
+  std::function<void(QGraphicsItem *, const ItemId &, const QList<int> &)>
+      collect =
+          [&](QGraphicsItem *item, const ItemId &id, const QList<int> &path) {
+            if (item->type() == WireItem::Type)
+              return;
+            Style style;
+            if (read(item, style)) {
+              parts.append({id, path, style, style});
+            } else if (dynamic_cast<QGraphicsItemGroup *>(item)) {
+              const QList<QGraphicsItem *> children = item->childItems();
+              for (int i = 0; i < children.size(); ++i)
+                collect(children.at(i), id, path + QList<int>{i});
+            }
+          };
+  for (QGraphicsItem *item : scene_->selectedItems()) {
+    const ItemId id = store->idForItem(item);
+    if (id.isValid() && !isItemLocked(item))
+      collect(item, id, {});
+  }
+  if (parts.isEmpty())
+    return;
+
+  bool extend = !kind.isEmpty() && restyle_ && restyle_->kind == kind &&
+                restyle_->age.elapsed() < 800 &&
+                restyle_->parts.size() == parts.size();
+  for (int i = 0; extend && i < parts.size(); ++i) {
+    // Same parts, still looking the way the last step left them.
+    const Restyle::Part &last = restyle_->parts.at(i);
+    extend = last.id == parts.at(i).id &&
+             last.childPath == parts.at(i).childPath &&
+             same(last.after, parts.at(i).before);
+  }
+
+  bool changed = false;
+  for (Restyle::Part &part : parts) {
+    change(part.after);
+    if (part.before.text.isValid()) { // text only has a text colour
+      part.after.pen = part.before.pen;
+      part.after.brush = part.before.brush;
+    }
+    if (same(part.before, part.after))
+      continue;
+    changed = true;
+    write(partAt(store->item(part.id), part.childPath), part.after);
+  }
+  if (!changed)
+    return;
+
+  if (extend) {
+    for (int i = 0; i < parts.size(); ++i)
+      restyle_->parts[i].after = parts.at(i).after;
+    restyle_->age.restart();
+  } else {
+    restyle_ = std::make_shared<Restyle>();
+    restyle_->kind = kind;
+    restyle_->parts = parts;
+    restyle_->age.start();
+    QPointer<ItemStore> guard = store;
+    const std::shared_ptr<Restyle> state = restyle_;
+    auto apply = [guard, state, write](bool after) {
+      for (const Restyle::Part &part : state->parts)
+        if (guard)
+          write(partAt(guard->item(part.id), part.childPath),
+                after ? part.after : part.before);
+    };
+    addAction(std::make_unique<CallbackAction>(
+        tr("Change Style"), [apply]() { apply(false); },
+        [apply]() { apply(true); }));
+  }
+  updateTransformHandles();
+  emit canvasModified();
+}
+
+// New colour for every painted part; translucency is kept unless the picked
+// colour is itself translucent.
+static auto recolor(const QColor &color) {
+  return [color](auto &style) {
+    if (style.text.isValid())
+      style.text = keepAlpha(color, style.text);
+    style.pen.setColor(keepAlpha(color, style.pen.color()));
+    if (style.brush.style() != Qt::NoBrush)
+      style.brush.setColor(keepAlpha(color, style.brush.color()));
+  };
+}
+
 void Canvas::changeColorOfSelectedItems() {
   if (!scene_)
     return;
@@ -6429,148 +6987,10 @@ void Canvas::changeColorOfSelectedItems() {
     }
   }
 
-  QColor newColor = QColorDialog::getColor(defaultColor, this, "Change Color",
-                                           QColorDialog::ShowAlphaChannel);
-  if (!newColor.isValid())
-    return;
-
-  ItemStore *store = itemStore();
-  if (!store)
-    return;
-
-  auto composite = std::make_unique<CompositeAction>();
-
-  for (QGraphicsItem *item : selected) {
-    if (!item)
-      continue;
-    if (item == eraserPreview_ || item == backgroundImage_ ||
-        item == colorSelectionOverlay_)
-      continue;
-    if (item->type() == TransformHandleItem::Type)
-      continue;
-
-    ItemId id = store->idForItem(item);
-    if (!id.isValid())
-      continue;
-
-    // Text items
-    if (auto *latex = dynamic_cast<LatexTextItem *>(item)) {
-      QColor oldColor = latex->textColor();
-      composite->addAction(
-          std::make_unique<FillAction>(id, store, oldColor, newColor));
-    } else if (auto *text = dynamic_cast<QGraphicsTextItem *>(item)) {
-      QColor oldColor = text->defaultTextColor();
-      composite->addAction(
-          std::make_unique<FillAction>(id, store, oldColor, newColor));
-    } else if (auto *textOnPath = dynamic_cast<TextOnPathItem *>(item)) {
-      QColor oldColor = textOnPath->textColor();
-      composite->addAction(
-          std::make_unique<FillAction>(id, store, oldColor, newColor));
-    }
-    // Shape items (rect, ellipse, polygon, path)
-    else if (auto *shape = dynamic_cast<QAbstractGraphicsShapeItem *>(item)) {
-      QPen oldPen = shape->pen();
-      QPen newPen = oldPen;
-      newPen.setColor(keepAlpha(newColor, oldPen.color()));
-      composite->addAction(
-          std::make_unique<FillAction>(id, store, oldPen, newPen));
-
-      QBrush oldBrush = shape->brush();
-      if (oldBrush.style() != Qt::NoBrush) {
-        QBrush newBrush = oldBrush;
-        newBrush.setColor(keepAlpha(newColor, oldBrush.color()));
-        composite->addAction(
-            std::make_unique<FillAction>(id, store, oldBrush, newBrush));
-      }
-    }
-    // Line items
-    else if (auto *line = dynamic_cast<QGraphicsLineItem *>(item)) {
-      QPen oldPen = line->pen();
-      QPen newPen = oldPen;
-      newPen.setColor(keepAlpha(newColor, oldPen.color()));
-      composite->addAction(
-          std::make_unique<FillAction>(id, store, oldPen, newPen));
-    }
-    // Groups (e.g., arrows): apply to children.
-    // Group children are typically not individually registered in the
-    // ItemStore, so FillAction-based undo is attempted when possible
-    // but falls back to direct modification for unregistered children.
-    else if (auto *group = dynamic_cast<QGraphicsItemGroup *>(item)) {
-      const QList<QGraphicsItem *> children = group->childItems();
-      for (int childIndex = 0; childIndex < children.size(); ++childIndex) {
-        QGraphicsItem *child = children.at(childIndex);
-        ItemId childId = store->idForItem(child);
-        if (auto *childShape =
-                dynamic_cast<QAbstractGraphicsShapeItem *>(child)) {
-          QPen oldPen = childShape->pen();
-          QPen newPen = oldPen;
-          newPen.setColor(keepAlpha(newColor, oldPen.color()));
-          QBrush oldBrush = childShape->brush();
-          QBrush newBrush = oldBrush;
-          const bool hasBrush = oldBrush.style() != Qt::NoBrush;
-          if (hasBrush)
-            newBrush.setColor(keepAlpha(newColor, oldBrush.color()));
-          if (childId.isValid()) {
-            composite->addAction(
-                std::make_unique<FillAction>(childId, store, oldPen, newPen));
-            if (hasBrush)
-              composite->addAction(std::make_unique<FillAction>(
-                  childId, store, oldBrush, newBrush));
-          } else {
-            // Unregistered child (arrow parts): recorded by its group and
-            // position so undo never holds a raw child pointer.
-            auto apply = [store, id, childIndex,
-                          hasBrush](const QPen &pen, const QBrush &brush) {
-              auto *g = dynamic_cast<QGraphicsItemGroup *>(store->item(id));
-              if (!g)
-                return;
-              auto *c = dynamic_cast<QAbstractGraphicsShapeItem *>(
-                  g->childItems().value(childIndex));
-              if (!c)
-                return;
-              c->setPen(pen);
-              if (hasBrush)
-                c->setBrush(brush);
-            };
-            composite->addAction(std::make_unique<CallbackAction>(
-                tr("Change Color"),
-                [apply, oldPen, oldBrush]() { apply(oldPen, oldBrush); },
-                [apply, newPen, newBrush]() { apply(newPen, newBrush); }));
-          }
-        } else if (auto *childLine = dynamic_cast<QGraphicsLineItem *>(child)) {
-          QPen oldPen = childLine->pen();
-          QPen newPen = oldPen;
-          newPen.setColor(keepAlpha(newColor, oldPen.color()));
-          if (childId.isValid()) {
-            composite->addAction(
-                std::make_unique<FillAction>(childId, store, oldPen, newPen));
-          } else {
-            auto apply = [store, id, childIndex](const QPen &pen) {
-              auto *g = dynamic_cast<QGraphicsItemGroup *>(store->item(id));
-              if (!g)
-                return;
-              if (auto *c = dynamic_cast<QGraphicsLineItem *>(
-                      g->childItems().value(childIndex)))
-                c->setPen(pen);
-            };
-            composite->addAction(std::make_unique<CallbackAction>(
-                tr("Change Color"), [apply, oldPen]() { apply(oldPen); },
-                [apply, newPen]() { apply(newPen); }));
-          }
-        }
-      }
-    }
-  }
-
-  if (!composite->isEmpty()) {
-    // The actions only record old/new colours; pushing them onto the stack
-    // doesn't apply anything, so perform the change now.
-    composite->redo();
-    addAction(std::move(composite));
-  }
-
-  updateTransformHandles();
-  emit canvasModified();
+  const QColor newColor = QColorDialog::getColor(
+      defaultColor, this, "Change Color", QColorDialog::ShowAlphaChannel);
+  if (newColor.isValid())
+    restyleSelection(QString(), recolor(newColor));
 }
 
 void Canvas::perspectiveTransformSelectedItems() {

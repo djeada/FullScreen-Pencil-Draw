@@ -20,6 +20,14 @@ A vector and raster graphics editor built with C++ and Qt6. This application pro
 - **Rectangle Tool**: Draw rectangles and squares
 - **Circle Tool**: Draw circles and ellipses
 
+### Editing Gestures
+- **Constrain**: hold `Shift` for squares, circles and 15° lines/arrows, or to keep a move on one axis; hold `Alt` to draw rectangles and circles from the centre
+- **Cancel**: `Esc` during a drag discards it (shape, stroke, erase, move or resize). Undo/redo are ignored while a drag is in progress
+- **Select**: `Shift`+click (or `Shift`+rubber band) adds to and removes from the selection; right-click acts on the object under the pointer
+- **Nudge**: arrow keys move the selection by 1 unit, `Shift`+arrows by 5; holding a key is one undo step
+- **Restyle**: with the Select or Lasso tool, changing colour, opacity or brush size applies to the selected objects
+- **Quick text**: double-click empty canvas with the Select tool
+
 ### LaTeX Math Rendering
 - **Inline Math**: Use `$...$` delimiters for mathematical expressions
 - **KaTeX Rendering**: High-quality math rendering via bundled KaTeX library (requires Qt WebEngine)
@@ -127,6 +135,9 @@ A vector and raster graphics editor built with C++ and Qt6. This application pro
 | | `+` / `=` | Zoom in |
 | | `-` | Zoom out |
 | | `0` | Reset zoom (1:1) |
+| | `Shift+1` | Zoom to fit the drawing |
+| | Middle-drag / `Space`+drag | Pan with any tool |
+| | `Shift+Scroll` | Pan horizontally |
 | | `Ctrl+Scroll` | Zoom with mouse |
 | **Brush** | `[` | Decrease brush size |
 | | `]` | Increase brush size |
@@ -145,11 +156,14 @@ A vector and raster graphics editor built with C++ and Qt6. This application pro
 | | `Ctrl+Shift+N` | New vector layer |
 | | `Ctrl+A` | Select all |
 | | `Delete` | Delete selected |
+| | Arrows / `Shift`+Arrows | Move selection by 1 / 5 |
+| | `Ctrl+]` / `Ctrl+[` | Bring forward / send backward |
+| | `Ctrl+Shift+]` / `Ctrl+Shift+[` | Bring to front / send to back |
 | **File** | `Ctrl+N` | New canvas |
 | | `Ctrl+O` | Open project, image or SVG |
 | | `Ctrl+Shift+O` | Open PDF |
 | | `Ctrl+S` | Save |
-| | `Esc` | Cancel the current gesture / deselect |
+| | `Esc` | Cancel the current drag or path / deselect |
 | | `Ctrl+Q` | Exit |
 | **PDF Navigation** | `Page Down` | Next page |
 | | `Page Up` | Previous page |
