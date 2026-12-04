@@ -1908,6 +1908,29 @@ void MainWindow::keyPressEvent(QKeyEvent *event) {
   }
 }
 
+void MainWindow::openPath(const QString &path) {
+  if (path.isEmpty())
+    return;
+  if (!QFileInfo::exists(path)) {
+    statusBar()->showMessage(tr("File not found: %1").arg(path), 5000);
+    return;
+  }
+#ifdef HAVE_QT_PDF
+  if (path.endsWith(".pdf", Qt::CaseInsensitive)) {
+    if (_pdfViewer && maybeDiscardPdfAnnotations()) {
+      if (_pdfViewer->openPdf(path))
+        _pdfDirty = false;
+      else
+        QMessageBox::warning(
+            this, tr("Open Failed"),
+            tr("Could not open PDF: %1").arg(QDir::toNativeSeparators(path)));
+    }
+    return;
+  }
+#endif
+  _canvas->openRecentFile(path);
+}
+
 #ifdef HAVE_QT_PDF
 void MainWindow::setupPdfViewer() {
   // Create PDF panel with its own layout (includes thumbnail rail + viewer)
@@ -2358,29 +2381,6 @@ void MainWindow::hidePdfPanel() {
     _exportAnnotatedPdfAction->setEnabled(false);
   if (_closePdfAction)
     _closePdfAction->setEnabled(false);
-}
-
-void MainWindow::openPath(const QString &path) {
-  if (path.isEmpty())
-    return;
-  if (!QFileInfo::exists(path)) {
-    statusBar()->showMessage(tr("File not found: %1").arg(path), 5000);
-    return;
-  }
-#ifdef HAVE_QT_PDF
-  if (path.endsWith(".pdf", Qt::CaseInsensitive)) {
-    if (_pdfViewer && maybeDiscardPdfAnnotations()) {
-      if (_pdfViewer->openPdf(path))
-        _pdfDirty = false;
-      else
-        QMessageBox::warning(
-            this, tr("Open Failed"),
-            tr("Could not open PDF: %1").arg(QDir::toNativeSeparators(path)));
-    }
-    return;
-  }
-#endif
-  _canvas->openRecentFile(path);
 }
 
 void MainWindow::onOpenPdf() {
