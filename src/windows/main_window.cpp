@@ -851,6 +851,8 @@ void MainWindow::setupConnections() {
             [canvasOnly]() { canvasOnly(tr("Curved Arrow")); });
     connect(_toolPanel, &ToolPanel::wireSelected, this,
             [canvasOnly]() { canvasOnly(tr("Wire")); });
+    connect(_toolPanel, &ToolPanel::diamondSelected, this,
+            [canvasOnly]() { canvasOnly(tr("Diamond")); });
 
     // Connect color selection to PDF viewer
     connect(_toolPanel, &ToolPanel::colorSelected, _pdfViewer,
@@ -871,6 +873,10 @@ void MainWindow::setupConnections() {
           [this]() { _canvas->setShape("Rectangle"); });
   connect(_toolPanel, &ToolPanel::circleSelected, _canvas,
           [this]() { _canvas->setShape("Circle"); });
+  connect(_toolPanel, &ToolPanel::diamondSelected, _canvas,
+          &Canvas::setDiamondTool);
+  connect(_toolPanel, &ToolPanel::strokeStyleSelected, _canvas,
+          &Canvas::setStrokeStyle);
   connect(_toolPanel, &ToolPanel::lineSelected, _canvas,
           [this]() { _canvas->setShape("Line"); });
   connect(_toolPanel, &ToolPanel::selectionSelected, _canvas,
@@ -1151,6 +1157,12 @@ void MainWindow::setupMenuBar() {
                QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_BracketLeft),
                _canvas, SLOT(sendToBack()));
 
+  createAction(editMenu, "Flip &Horizontal",
+               QKeySequence(Qt::SHIFT | Qt::Key_H), _canvas,
+               SLOT(flipSelectionHorizontally()));
+  createAction(editMenu, "Flip &Vertical", QKeySequence(Qt::SHIFT | Qt::Key_V),
+               _canvas, SLOT(flipSelectionVertically()));
+
   createAction(editMenu, "&Lock Selected", QKeySequence(Qt::CTRL | Qt::Key_L),
                _canvas, SLOT(lockSelectedItems()));
   createAction(editMenu, "&Unlock All",
@@ -1327,7 +1339,7 @@ void MainWindow::setupMenuBar() {
             "<tr><td>F / Q</td><td>Fill / Select by Color</td></tr>"
             "<tr><td>L / A / Shift+A</td><td>Line / Arrow / Curved "
             "Arrow</td></tr>"
-            "<tr><td>R / C</td><td>Rectangle / Circle</td></tr>"
+            "<tr><td>R / D / C</td><td>Rectangle / Diamond / Circle</td></tr>"
             "<tr><td>Shift+B / W</td><td>Bezier / Wire</td></tr>"
             "<tr><td>S or V / Shift+S</td><td>Select / Lasso</td></tr>"
             "<tr><td>H / K</td><td>Pan / Color</td></tr>"
@@ -1337,8 +1349,8 @@ void MainWindow::setupMenuBar() {
             "<tr><td colspan='2'><b>While drawing and selecting</b></td></tr>"
             "<tr><td>Shift+drag</td><td>Square, circle, 15\u00B0 lines; "
             "move on one axis</td></tr>"
-            "<tr><td>Alt+drag</td><td>Rectangle / circle from the "
-            "centre</td></tr>"
+            "<tr><td>Alt+drag</td><td>Draw a shape from its centre; "
+            "duplicate a selection</td></tr>"
             "<tr><td>Shift+click</td><td>Add to / remove from "
             "selection</td></tr>"
             "<tr><td>Arrows / Shift+Arrows</td><td>Move selection by 1 / "
@@ -1356,6 +1368,8 @@ void MainWindow::setupMenuBar() {
             "<tr><td>Ctrl+Z / Ctrl+Y</td><td>Undo / Redo</td></tr>"
             "<tr><td>Ctrl+C / X / V / D</td><td>Copy / Cut / Paste / "
             "Duplicate</td></tr>"
+            "<tr><td>Shift+H / Shift+V</td><td>Flip horizontal / "
+            "vertical</td></tr>"
             "<tr><td>Ctrl+G / Ctrl+Shift+U</td><td>Group / Ungroup</td></tr>"
             "<tr><td>Ctrl+] / Ctrl+[</td><td>Bring forward / Send backward "
             "(add Shift: to front / back)</td></tr>"
@@ -1829,6 +1843,8 @@ void MainWindow::keyPressEvent(QKeyEvent *event) {
     _toolPanel->onActionArrow();
   } else if (event->key() == Qt::Key_R && !ctrl) {
     _toolPanel->onActionRectangle();
+  } else if (event->key() == Qt::Key_D && !ctrl) {
+    _toolPanel->onActionDiamond();
   } else if (event->key() == Qt::Key_C &&
              !(event->modifiers() & Qt::ControlModifier)) {
     _toolPanel->onActionCircle();

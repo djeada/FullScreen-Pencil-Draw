@@ -3,6 +3,7 @@
  * @brief Implementation of the main drawing canvas widget.
  */
 #include "canvas.h"
+#include "../core/app_constants.h"
 #include "../core/document_exporter.h"
 #include "../core/file_dialogs.h"
 #include "../core/fill_utils.h"
@@ -809,6 +810,9 @@ void Canvas::setShape(const QString &shapeType) {
   } else if (shapeType == "Rectangle") {
     currentShape_ = Rectangle;
     setCursor(Qt::CrossCursor);
+  } else if (shapeType == "Diamond") {
+    currentShape_ = Diamond;
+    setCursor(Qt::CrossCursor);
   } else if (shapeType == "Circle") {
     currentShape_ = Circle;
     setCursor(Qt::CrossCursor);
@@ -882,6 +886,7 @@ bool Canvas::createsItems(ShapeType shape) {
   case Pen:
   case Highlighter:
   case Rectangle:
+  case Diamond:
   case Circle:
   case Line:
   case Arrow:
@@ -980,6 +985,53 @@ void Canvas::commitSelectionMove() {
   }
   trackingSelectionMove_ = false;
   selectionMoveStartPositions_.clear();
+}
+
+bool Canvas::duplicateDraggedItems() {
+  ItemStore *store = itemStore();
+  if (!trackingSelectionMove_ || !store)
+    return false;
+  QList<QPair<QGraphicsItem *, QPointF>> moved; // item, where it started
+  for (auto it = selectionMoveStartPositions_.cbegin();
+       it != selectionMoveStartPositions_.cend(); ++it) {
+    QGraphicsItem *item = store->item(it.key());
+    if (item && QLineF(it.value(), item->pos()).length() > 0.01)
+      moved.append({item, it.value()});
+  }
+  if (moved.isEmpty() || !activeLayerAcceptsNewItems())
+    return false;
+  std::sort(moved.begin(), moved.end(), [](const auto &a, const auto &b) {
+    return a.first->zValue() < b.first->zValue();
+  });
+  // All or nothing: otherwise the drag is recorded as a plain move.
+  QList<QGraphicsItem *> copies;
+  for (const auto &entry : moved) {
+    QGraphicsItem *copy = ProjectSerializer::deserializeItem(
+        ProjectSerializer::serializeItem(entry.first));
+    if (!copy) {
+      qDeleteAll(copies);
+      return false;
+    }
+    copy->setPos(entry.first->pos());
+    copies.append(copy);
+  }
+  trackingSelectionMove_ = false;
+  selectionMoveStartPositions_.clear();
+  auto composite = std::make_unique<CompositeAction>();
+  for (int i = 0; i < copies.size(); ++i) {
+    moved.at(i).first->setPos(moved.at(i).second);
+    scene_->addItem(copies.at(i));
+    if (auto action = prepareDrawAction(copies.at(i)))
+      composite->addAction(std::move(action));
+  }
+  if (!composite->isEmpty()) {
+    addAction(std::move(composite));
+    emit canvasModified();
+  }
+  scene_->clearSelection();
+  for (QGraphicsItem *copy : copies)
+    copy->setSelected(true);
+  return true;
 }
 
 void Canvas::cleanupTransientToolState() {
@@ -1270,6 +1322,39 @@ bool Canvas::finishActiveGesture() {
   return true;
 }
 
+static QPolygonF diamondIn(const QRectF &rect) {
+  return QPolygonF({QPointF(rect.center().x(), rect.top()),
+                    QPointF(rect.right(), rect.center().y()),
+                    QPointF(rect.center().x(), rect.bottom()),
+                    QPointF(rect.left(), rect.center().y())});
+}
+
+static void applyStrokeStyle(QPen &pen, Qt::PenStyle style) {
+  // Qt's built-in patterns nearly close up under round caps (which add one
+  // pen width to every dash), so use wider ones.
+  if (style == Qt::DashLine)
+    pen.setDashPattern({3.0, 3.0});
+  else if (style == Qt::DotLine)
+    pen.setDashPattern({0.1, 2.5});
+  else
+    pen.setStyle(Qt::SolidLine);
+}
+
+QPen Canvas::shapePen() const {
+  QPen pen = currentPen_;
+  applyStrokeStyle(pen, strokeStyle_);
+  return pen;
+}
+
+void Canvas::setStrokeStyle(Qt::PenStyle style) {
+  strokeStyle_ = style;
+  if (isSelectionTool())
+    restyleSelection(QString(), [style](Style &s) {
+      if (s.takesStrokeStyle)
+        applyStrokeStyle(s.pen, style);
+    });
+}
+
 // Shift snaps a line to 15 degree steps.
 static QPointF constrainedLineEnd(const QPointF &start, const QPointF &end) {
   QLineF line(start, end);
@@ -1300,6 +1385,8 @@ QPointF Canvas::updateShapePreview(const QPointF &end,
     box->setRect(rect);
   else if (auto *ellipse = dynamic_cast<QGraphicsEllipseItem *>(tempShapeItem_))
     ellipse->setRect(rect);
+  else if (auto *diamond = dynamic_cast<QGraphicsPolygonItem *>(tempShapeItem_))
+    diamond->setPolygon(diamondIn(rect));
   return corner;
 }
 
@@ -1491,6 +1578,8 @@ bool Canvas::cancelDrag() {
   pressureCommitted_ = QPainterPath();
   hasActiveSnap_ = false;
   ignoreUntilRelease_ = true;
+  if (viewport()->cursor().shape() == Qt::DragCopyCursor)
+    viewport()->unsetCursor();
   for (TransformHandleItem *handle : transformHandles_)
     if (handle)
       handle->updateHandles();
@@ -1613,6 +1702,9 @@ void Canvas::setOpacity(int opacity) {
       style.pen.setColor(faded(style.pen.color()));
       if (style.brush.style() != Qt::NoBrush)
         style.brush.setColor(faded(style.brush.color()));
+      // A highlighter must stay see-through.
+      if (style.highlighter)
+        style.pen.setColor(makeHighlighterPen(style.pen).color());
     });
   }
   emit opacityChanged(currentOpacity_);
@@ -1631,8 +1723,13 @@ void Canvas::increaseBrushSize() {
     if (isSelectionTool())
       restyleSelection(QStringLiteral("width"), [newSize](Style &style) {
         // Text has no stroke; its pen is left alone.
-        if (!style.text.isValid())
+        if (style.highlighter) {
+          QPen base = style.pen;
+          base.setWidthF(newSize);
+          style.pen.setWidthF(makeHighlighterPen(base).widthF());
+        } else if (!style.text.isValid()) {
           style.pen.setWidthF(newSize);
+        }
       });
     emit brushSizeChanged(newSize);
   }
@@ -1652,8 +1749,13 @@ void Canvas::decreaseBrushSize() {
     if (isSelectionTool())
       restyleSelection(QStringLiteral("width"), [newSize](Style &style) {
         // Text has no stroke; its pen is left alone.
-        if (!style.text.isValid())
+        if (style.highlighter) {
+          QPen base = style.pen;
+          base.setWidthF(newSize);
+          style.pen.setWidthF(makeHighlighterPen(base).widthF());
+        } else if (!style.text.isValid()) {
           style.pen.setWidthF(newSize);
+        }
       });
     emit brushSizeChanged(newSize);
   }
@@ -3739,7 +3841,7 @@ void Canvas::drawArrow(const QPointF &start, const QPointF &end) {
   if (!scene_)
     return;
   auto li = new QGraphicsLineItem(QLineF(start, end));
-  li->setPen(currentPen_);
+  li->setPen(shapePen()); // the head below stays solid
   double angle = std::atan2(end.y() - start.y(), end.x() - start.x());
   double sz = currentPen_.width() * 4;
   QPolygonF ah;
@@ -3873,10 +3975,10 @@ void Canvas::mousePressEvent(QMouseEvent *event) {
   QPointF sp = mapToScene(event->pos());
   // Apply snapping for shape tools
   if ((snapToGrid_ || snapToObject_) &&
-      (currentShape_ == Rectangle || currentShape_ == Circle ||
-       currentShape_ == Line || currentShape_ == Arrow ||
-       currentShape_ == CurvedArrow || currentShape_ == Bezier ||
-       currentShape_ == TextOnPath)) {
+      (currentShape_ == Rectangle || currentShape_ == Diamond ||
+       currentShape_ == Circle || currentShape_ == Line ||
+       currentShape_ == Arrow || currentShape_ == CurvedArrow ||
+       currentShape_ == Bezier || currentShape_ == TextOnPath)) {
     sp = snapPoint(sp);
   }
   emit cursorPositionChanged(sp);
@@ -3993,6 +4095,8 @@ void Canvas::mousePressEvent(QMouseEvent *event) {
     }
 
     trackingSelectionMove_ = !selectionMoveStartPositions_.isEmpty();
+    if (trackingSelectionMove_ && (event->modifiers() & Qt::AltModifier))
+      viewport()->setCursor(Qt::DragCopyCursor);
     return;
   }
   if (currentShape_ == LassoSelection) {
@@ -4145,6 +4249,7 @@ void Canvas::mousePressEvent(QMouseEvent *event) {
       break;
     currentPath_ = new QGraphicsPathItem();
     currentPath_->setPen(makeHighlighterPen(currentPen_));
+    currentPath_->setData(AppConstants::HighlighterDataKey, true);
     currentPath_->setFlags(QGraphicsItem::ItemIsSelectable |
                            QGraphicsItem::ItemIsMovable);
     QPainterPath p;
@@ -4156,9 +4261,20 @@ void Canvas::mousePressEvent(QMouseEvent *event) {
     pressureCommitted_ = QPainterPath();
     pointBuffer_.append(sp);
   } break;
+  case Diamond: {
+    auto di =
+        new QGraphicsPolygonItem(diamondIn(QRectF(startPoint_, startPoint_)));
+    di->setPen(shapePen());
+    if (fillShapes_)
+      di->setBrush(currentPen_.color());
+    di->setFlags(QGraphicsItem::ItemIsSelectable |
+                 QGraphicsItem::ItemIsMovable);
+    scene_->addItem(di);
+    tempShapeItem_ = di;
+  } break;
   case Rectangle: {
     auto ri = new QGraphicsRectItem(QRectF(startPoint_, startPoint_));
-    ri->setPen(currentPen_);
+    ri->setPen(shapePen());
     if (fillShapes_)
       ri->setBrush(currentPen_.color());
     ri->setFlags(QGraphicsItem::ItemIsSelectable |
@@ -4168,7 +4284,7 @@ void Canvas::mousePressEvent(QMouseEvent *event) {
   } break;
   case Arrow: {
     auto li = new QGraphicsLineItem(QLineF(startPoint_, startPoint_));
-    li->setPen(currentPen_);
+    li->setPen(shapePen());
     li->setFlags(QGraphicsItem::ItemIsSelectable |
                  QGraphicsItem::ItemIsMovable);
     scene_->addItem(li);
@@ -4209,7 +4325,7 @@ void Canvas::mousePressEvent(QMouseEvent *event) {
   } break;
   case Circle: {
     auto ei = new QGraphicsEllipseItem(QRectF(startPoint_, startPoint_));
-    ei->setPen(currentPen_);
+    ei->setPen(shapePen());
     if (fillShapes_)
       ei->setBrush(currentPen_.color());
     ei->setFlags(QGraphicsItem::ItemIsSelectable |
@@ -4219,7 +4335,7 @@ void Canvas::mousePressEvent(QMouseEvent *event) {
   } break;
   case Line: {
     auto li = new QGraphicsLineItem(QLineF(startPoint_, startPoint_));
-    li->setPen(currentPen_);
+    li->setPen(shapePen());
     li->setFlags(QGraphicsItem::ItemIsSelectable |
                  QGraphicsItem::ItemIsMovable);
     scene_->addItem(li);
@@ -4263,10 +4379,10 @@ void Canvas::mouseMoveEvent(QMouseEvent *event) {
   QPointF cp = mapToScene(event->pos());
   // Apply snapping for shape tools during drawing
   if ((snapToGrid_ || snapToObject_) &&
-      (currentShape_ == Rectangle || currentShape_ == Circle ||
-       currentShape_ == Line || currentShape_ == Arrow ||
-       currentShape_ == CurvedArrow || currentShape_ == Bezier ||
-       currentShape_ == TextOnPath)) {
+      (currentShape_ == Rectangle || currentShape_ == Diamond ||
+       currentShape_ == Circle || currentShape_ == Line ||
+       currentShape_ == Arrow || currentShape_ == CurvedArrow ||
+       currentShape_ == Bezier || currentShape_ == TextOnPath)) {
     cp = snapPoint(cp);
   }
   emit cursorPositionChanged(cp);
@@ -4281,9 +4397,9 @@ void Canvas::mouseMoveEvent(QMouseEvent *event) {
   // point)
   if (measurementToolEnabled_ && (event->buttons() & Qt::LeftButton) &&
       tempShapeItem_) {
-    if (currentShape_ == Rectangle || currentShape_ == Circle ||
-        currentShape_ == Line || currentShape_ == Arrow ||
-        currentShape_ == CurvedArrow) {
+    if (currentShape_ == Rectangle || currentShape_ == Diamond ||
+        currentShape_ == Circle || currentShape_ == Line ||
+        currentShape_ == Arrow || currentShape_ == CurvedArrow) {
       emit measurementUpdated(calculateDistance(startPoint_, cp));
     }
   }
@@ -4372,6 +4488,7 @@ void Canvas::mouseMoveEvent(QMouseEvent *event) {
     updateEraserPreview(cp);
     break;
   case Rectangle:
+  case Diamond:
   case Circle:
   case Line:
   case Arrow:
@@ -4485,10 +4602,10 @@ void Canvas::mouseReleaseEvent(QMouseEvent *event) {
   QPointF ep = mapToScene(event->pos());
   // Apply snapping for shape tools
   if ((snapToGrid_ || snapToObject_) &&
-      (currentShape_ == Rectangle || currentShape_ == Circle ||
-       currentShape_ == Line || currentShape_ == Arrow ||
-       currentShape_ == CurvedArrow || currentShape_ == Bezier ||
-       currentShape_ == TextOnPath)) {
+      (currentShape_ == Rectangle || currentShape_ == Diamond ||
+       currentShape_ == Circle || currentShape_ == Line ||
+       currentShape_ == Arrow || currentShape_ == CurvedArrow ||
+       currentShape_ == Bezier || currentShape_ == TextOnPath)) {
     ep = snapPoint(ep);
   }
 
@@ -4566,7 +4683,10 @@ void Canvas::mouseReleaseEvent(QMouseEvent *event) {
       }
     }
 
-    commitSelectionMove();
+    if (viewport()->cursor().shape() == Qt::DragCopyCursor)
+      viewport()->unsetCursor();
+    if (!(event->modifiers() & Qt::AltModifier) || !duplicateDraggedItems())
+      commitSelectionMove();
     return;
   }
   if (currentShape_ == Pan) {
@@ -4625,8 +4745,8 @@ void Canvas::mouseReleaseEvent(QMouseEvent *event) {
     return;
   }
   // Commit deferred undo entries for click-drag shapes.
-  if ((currentShape_ == Rectangle || currentShape_ == Circle ||
-       currentShape_ == Line) &&
+  if ((currentShape_ == Rectangle || currentShape_ == Diamond ||
+       currentShape_ == Circle || currentShape_ == Line) &&
       tempShapeItem_) {
     QGraphicsItem *committed = tempShapeItem_;
     tempShapeItem_ = nullptr;
@@ -4859,7 +4979,33 @@ void Canvas::copySelectedItems() {
   auto md = new QMimeData();
   md->setData(kCanvasItemsMime,
               QJsonDocument(items).toJson(QJsonDocument::Compact));
+  addSelectionImage(md);
   QApplication::clipboard()->setMimeData(md);
+}
+
+void Canvas::addSelectionImage(QMimeData *mime) {
+  constexpr qreal kMaxSide = 4096.0;
+  const QList<QGraphicsItem *> items = exportableSelection();
+  QRectF bounds = visibleBounds(items);
+  if (bounds.isEmpty())
+    return;
+  bounds.adjust(-10, -10, 10, 10);
+  const qreal scale =
+      qMin(1.0, kMaxSide / qMax(bounds.width(), bounds.height()));
+  QImage image((bounds.size() * scale).toSize().expandedTo(QSize(1, 1)),
+               QImage::Format_ARGB32_Premultiplied);
+  // On the canvas colour: white strokes would vanish on a white page.
+  image.fill(backgroundColor_);
+  QPainter painter(&image);
+  painter.setRenderHint(QPainter::Antialiasing);
+  painter.setRenderHint(QPainter::TextAntialiasing);
+  painter.setRenderHint(QPainter::SmoothPixmapTransform);
+  // Rendering deselects and reselects; nothing needs to hear about that.
+  const bool wasBlocked = scene_->blockSignals(true);
+  renderItems(&painter, QRectF(QPointF(), QSizeF(image.size())), bounds, items);
+  scene_->blockSignals(wasBlocked);
+  painter.end();
+  mime->setImageData(image);
 }
 
 void Canvas::cutSelectedItems() {
@@ -6538,6 +6684,49 @@ expandWireSelection(const QList<QGraphicsItem *> &selected) {
   return result;
 }
 
+void Canvas::flipSelection(bool horizontal) {
+  ItemStore *store = itemStore();
+  if (!scene_ || !store || hasDragInProgress())
+    return;
+  QList<QGraphicsItem *> targets;
+  QRectF bounds;
+  for (QGraphicsItem *item : expandWireSelection(scene_->selectedItems())) {
+    if (isItemLocked(item) || !store->idForItem(item).isValid())
+      continue;
+    targets.append(item);
+    bounds = bounds.united(item->sceneBoundingRect());
+  }
+  if (targets.isEmpty())
+    return;
+  const QPointF centre = bounds.center();
+  auto composite = std::make_unique<CompositeAction>();
+  for (QGraphicsItem *item : targets) {
+    const QTransform oldTransform = item->transform();
+    const QPointF oldPos = item->pos();
+    if (dynamic_cast<LatexTextItem *>(item) ||
+        dynamic_cast<MermaidTextItem *>(item) ||
+        dynamic_cast<TextOnPathItem *>(item) ||
+        dynamic_cast<QGraphicsTextItem *>(item)) {
+      // Mirrored writing is unreadable: only its place is mirrored.
+      const QPointF offset = centre - item->sceneBoundingRect().center();
+      item->moveBy(horizontal ? 2 * offset.x() : 0,
+                   horizontal ? 0 : 2 * offset.y());
+    } else {
+      TransformHandleItem::scaleInScene(item, horizontal ? -1 : 1,
+                                        horizontal ? 1 : -1, centre);
+    }
+    if (item->transform() != oldTransform || item->pos() != oldPos)
+      composite->addAction(std::make_unique<TransformAction>(
+          store->idForItem(item), store, oldTransform, item->transform(),
+          oldPos, item->pos()));
+  }
+  if (composite->isEmpty())
+    return;
+  addAction(std::move(composite));
+  updateTransformHandles();
+  emit canvasModified();
+}
+
 void Canvas::scaleSelectedItems() {
   if (!scene_) {
     return;
@@ -6851,6 +7040,18 @@ void Canvas::restyleSelection(const QString &kind,
       style.pen = line->pen();
     else
       return false;
+    // Outlines drawn by the shape tools. Paths (freehand, curved arrows)
+    // and the heads of straight arrows stay solid.
+    bool arrowHead = false;
+    if (dynamic_cast<QGraphicsPolygonItem *>(item) && item->parentItem())
+      for (QGraphicsItem *sibling : item->parentItem()->childItems())
+        arrowHead |= dynamic_cast<QGraphicsLineItem *>(sibling) != nullptr;
+    style.takesStrokeStyle =
+        !arrowHead && (dynamic_cast<QGraphicsRectItem *>(item) ||
+                       dynamic_cast<QGraphicsEllipseItem *>(item) ||
+                       dynamic_cast<QGraphicsPolygonItem *>(item) ||
+                       dynamic_cast<QGraphicsLineItem *>(item));
+    style.highlighter = item->data(AppConstants::HighlighterDataKey).toBool();
     return true;
   };
   auto write = [](QGraphicsItem *item, const Style &style) {

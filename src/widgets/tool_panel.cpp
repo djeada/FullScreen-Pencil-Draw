@@ -2,6 +2,7 @@
 #include "../core/theme_manager.h"
 #include "animated_button.h"
 #include "brush_preview.h"
+#include <QAbstractSlider>
 #include <QColorDialog>
 #include <QConicalGradient>
 #include <QEvent>
@@ -12,6 +13,7 @@
 #include <QMouseEvent>
 #include <QRadialGradient>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -158,6 +160,12 @@ ToolPanel::ToolPanel(QWidget *parent)
   connect(actionRectangle, &QAction::triggered, this,
           &ToolPanel::onActionRectangle);
 
+  actionDiamond = new QAction("◇ Diamond", this);
+  actionDiamond->setToolTip("Draw diamond (D)");
+  actionDiamond->setCheckable(true);
+  connect(actionDiamond, &QAction::triggered, this,
+          &ToolPanel::onActionDiamond);
+
   actionCircle = new QAction("◯ Circle", this);
   actionCircle->setToolTip("Draw circle (C)");
   actionCircle->setCheckable(true);
@@ -174,22 +182,23 @@ ToolPanel::ToolPanel(QWidget *parent)
   connect(actionTextOnPath, &QAction::triggered, this,
           &ToolPanel::onActionTextOnPath);
 
-  // Shape tools grid (3x2) - wrapped for centering
+  // Shape tools grid (3x3) - wrapped for centering
   QWidget *shapeGridWidget = new QWidget(container);
   QGridLayout *shapeGrid = new QGridLayout(shapeGridWidget);
   shapeGrid->setSpacing(4);
   shapeGrid->setContentsMargins(0, 0, 0, 0);
   shapeGrid->addWidget(createToolButton(actionLine, shapeGridWidget), 0, 0);
   shapeGrid->addWidget(createToolButton(actionArrow, shapeGridWidget), 0, 1);
-  shapeGrid->addWidget(createToolButton(actionCurvedArrow, shapeGridWidget), 1,
-                       0);
+  shapeGrid->addWidget(createToolButton(actionCurvedArrow, shapeGridWidget), 0,
+                       2);
   shapeGrid->addWidget(createToolButton(actionRectangle, shapeGridWidget), 1,
-                       1);
-  shapeGrid->addWidget(createToolButton(actionCircle, shapeGridWidget), 2, 0);
-  shapeGrid->addWidget(createToolButton(actionBezier, shapeGridWidget), 2, 1);
-  shapeGrid->addWidget(createToolButton(actionTextOnPath, shapeGridWidget), 3,
                        0);
-  shapeGrid->addWidget(createToolButton(actionWire, shapeGridWidget), 3, 1);
+  shapeGrid->addWidget(createToolButton(actionDiamond, shapeGridWidget), 1, 1);
+  shapeGrid->addWidget(createToolButton(actionCircle, shapeGridWidget), 1, 2);
+  shapeGrid->addWidget(createToolButton(actionBezier, shapeGridWidget), 2, 0);
+  shapeGrid->addWidget(createToolButton(actionTextOnPath, shapeGridWidget), 2,
+                       1);
+  shapeGrid->addWidget(createToolButton(actionWire, shapeGridWidget), 2, 2);
   shapeGridWidget->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
   mainLayout->addWidget(shapeGridWidget, 0, Qt::AlignHCenter);
 
@@ -498,6 +507,22 @@ ToolPanel::ToolPanel(QWidget *parent)
           this, &ToolPanel::onFillStyleChanged);
   mainLayout->addWidget(fillStyleCombo_, 0, Qt::AlignHCenter);
 
+  strokeStyleCombo_ = new QComboBox(container);
+  strokeStyleCombo_->addItem("Solid line", static_cast<int>(Qt::SolidLine));
+  strokeStyleCombo_->addItem("Dashed line", static_cast<int>(Qt::DashLine));
+  strokeStyleCombo_->addItem("Dotted line", static_cast<int>(Qt::DotLine));
+  strokeStyleCombo_->setToolTip(
+      "Outline style for shapes, lines and straight arrows");
+  strokeStyleCombo_->setMaximumWidth(140);
+  // activated, not currentIndexChanged: picking the shown style again must
+  // still apply it to a new selection.
+  connect(strokeStyleCombo_, QOverload<int>::of(&QComboBox::activated), this,
+          [this]() {
+            emit strokeStyleSelected(static_cast<Qt::PenStyle>(
+                strokeStyleCombo_->currentData().toInt()));
+          });
+  mainLayout->addWidget(strokeStyleCombo_, 0, Qt::AlignHCenter);
+
   mainLayout->addWidget(createSeparator(container));
 
   // === EDIT ACTIONS ===
@@ -629,6 +654,11 @@ ToolPanel::ToolPanel(QWidget *parent)
   connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this,
           [this]() { applyTheme(); });
   applyTheme();
+  for (QWidget *control : findChildren<QWidget *>())
+    if (qobject_cast<QComboBox *>(control) ||
+        qobject_cast<QAbstractSlider *>(control))
+      if (!qobject_cast<QScrollBar *>(control))
+        control->installEventFilter(this);
 }
 
 void ToolPanel::applyTheme() {
@@ -911,6 +941,9 @@ void ToolPanel::applyTheme() {
   if (fillStyleCombo_) {
     fillStyleCombo_->setStyleSheet(comboStyle);
   }
+  if (strokeStyleCombo_) {
+    strokeStyleCombo_->setStyleSheet(comboStyle);
+  }
   if (positionLabel) {
     positionLabel->setStyleSheet(positionStyle);
   }
@@ -932,6 +965,7 @@ void ToolPanel::clearActiveToolStyles() {
   actionCurvedArrow->setChecked(false);
   actionWire->setChecked(false);
   actionRectangle->setChecked(false);
+  actionDiamond->setChecked(false);
   actionCircle->setChecked(false);
   actionSelection->setChecked(false);
   actionLassoSelection->setChecked(false);
@@ -942,13 +976,13 @@ void ToolPanel::clearActiveToolStyles() {
 
 void ToolPanel::setActiveTool(const QString &toolName) {
   static const QHash<QString, QString> toolIcons = {
-      {"Pen", "✎"},          {"Highlighter", "▉"},  {"Object Eraser", "⌫"},
-      {"Pixel Eraser", "▨"}, {"Text", "T"},         {"Mermaid", "⬡"},
-      {"Fill", "◉"},         {"Color Select", "◎"}, {"Line", "╱"},
-      {"Arrow", "➤"},        {"Curved Arrow", "↪"}, {"Wire", "⏚"},
-      {"Rectangle", "▢"},    {"Circle", "◯"},       {"Select", "⬚"},
-      {"Lasso Select", "⛶"}, {"Pan", "☰"},          {"Bezier", "⌇"},
-      {"Text on Path", "⌇T"}};
+      {"Pen", "✎"},           {"Highlighter", "▉"},  {"Object Eraser", "⌫"},
+      {"Pixel Eraser", "▨"},  {"Text", "T"},         {"Mermaid", "⬡"},
+      {"Fill", "◉"},          {"Color Select", "◎"}, {"Line", "╱"},
+      {"Arrow", "➤"},         {"Curved Arrow", "↪"}, {"Wire", "⏚"},
+      {"Rectangle", "▢"},     {"Circle", "◯"},       {"Select", "⬚"},
+      {"Lasso Select", "⛶"},  {"Pan", "☰"},          {"Bezier", "⌇"},
+      {"Text on Path", "⌇T"}, {"Diamond", "◇"}};
   QString icon = toolIcons.value(toolName, "•");
   activeToolLabel->setText(icon + " " + toolName);
 }
@@ -1079,6 +1113,13 @@ void ToolPanel::onActionRectangle() {
   emit shapeSelected("Rectangle");
   emit rectangleSelected();
 }
+void ToolPanel::onActionDiamond() {
+  clearActiveToolStyles();
+  actionDiamond->setChecked(true);
+  setActiveTool("Diamond");
+  emit shapeSelected("Diamond");
+  emit diamondSelected();
+}
 void ToolPanel::onActionCircle() {
   clearActiveToolStyles();
   actionCircle->setChecked(true);
@@ -1196,6 +1237,14 @@ void ToolPanel::onBrushTipChanged(int) {
 }
 
 bool ToolPanel::eventFilter(QObject *obj, QEvent *event) {
+  // Scrolling the panel must not change whatever passes under the pointer
+  // (and, through it, restyle the selection): let the scroll area have it.
+  if (event->type() == QEvent::Wheel &&
+      (qobject_cast<QComboBox *>(obj) ||
+       qobject_cast<QAbstractSlider *>(obj))) {
+    event->ignore();
+    return true;
+  }
   if (obj == colorPreview && event->type() == QEvent::MouseButtonRelease) {
     onActionColor();
     return true;

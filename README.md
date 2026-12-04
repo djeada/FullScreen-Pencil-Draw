@@ -19,14 +19,19 @@ A vector and raster graphics editor built with C++ and Qt6. This application pro
 - **Arrow Tool**: Draw arrows for diagrams and annotations
 - **Rectangle Tool**: Draw rectangles and squares
 - **Circle Tool**: Draw circles and ellipses
+- **Diamond Tool** (`D`): Draw diamonds
+- **Stroke Style**: Solid, dashed or dotted outlines for rectangles, diamonds, ellipses, lines and straight arrows (freehand strokes and curved arrows stay solid)
 
 ### Editing Gestures
-- **Constrain**: hold `Shift` for squares, circles and 15° lines/arrows, or to keep a move on one axis; hold `Alt` to draw rectangles and circles from the centre
+- **Constrain**: hold `Shift` for squares, circles and 15° lines/arrows, or to keep a move on one axis; hold `Alt` to draw rectangles, diamonds and circles from the centre
 - **Cancel**: `Esc` during a drag discards it (shape, stroke, erase, move or resize). Undo/redo are ignored while a drag is in progress
 - **Select**: `Shift`+click (or `Shift`+rubber band) adds to and removes from the selection; right-click acts on the object under the pointer
 - **Nudge**: arrow keys move the selection by 1 unit, `Shift`+arrows by 5; holding a key is one undo step
 - **Restyle**: with the Select or Lasso tool, changing colour, opacity or brush size applies to the selected objects
 - **Quick text**: double-click empty canvas with the Select tool
+- **Duplicate by dragging**: hold `Alt` when releasing a dragged selection to leave the original in place (some window managers reserve `Alt`+drag)
+- **Flip**: `Shift+H` / `Shift+V` mirror the selection; text moves but is never mirrored
+- **Copy**: copied objects paste back as editable objects here, and as a picture (on the canvas colour) in other applications
 
 ### LaTeX Math Rendering
 - **Inline Math**: Use `$...$` delimiters for mathematical expressions
@@ -127,6 +132,7 @@ A vector and raster graphics editor built with C++ and Qt6. This application pro
 | | `A` | Arrow tool |
 | | `Shift+A` | Curved arrow tool |
 | | `R` | Rectangle tool |
+| | `D` | Diamond tool |
 | | `C` | Circle tool |
 | | `S` | Selection tool |
 | | `H` | Pan/Hand tool |
@@ -157,6 +163,8 @@ A vector and raster graphics editor built with C++ and Qt6. This application pro
 | | `Ctrl+A` | Select all |
 | | `Delete` | Delete selected |
 | | Arrows / `Shift`+Arrows | Move selection by 1 / 5 |
+| | `Shift+H` / `Shift+V` | Flip horizontal / vertical |
+| | `Alt`+drag | Duplicate the selection |
 | | `Ctrl+]` / `Ctrl+[` | Bring forward / send backward |
 | | `Ctrl+Shift+]` / `Ctrl+Shift+[` | Bring to front / send to back |
 | **File** | `Ctrl+N` | New canvas |

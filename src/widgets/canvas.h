@@ -256,6 +256,12 @@ public slots:
   void zoomReset();
   /// Show the whole drawing, never magnified beyond 100% (Shift+1).
   void zoomToFit();
+  /// Solid, dashed or dotted outlines for shapes, lines and straight arrows.
+  void setStrokeStyle(Qt::PenStyle style);
+  void setDiamondTool() { setShape("Diamond"); }
+  /// Mirror the selection about its centre (Shift+H / Shift+V).
+  void flipSelectionHorizontally() { flipSelection(true); }
+  void flipSelectionVertically() { flipSelection(false); }
   /// Export dialog (images, PDF, SVG); a .fspd choice saves the project.
   void saveToFile();
   void openFile();
@@ -359,7 +365,8 @@ private:
     Bezier,
     TextOnPath,
     Wire,
-    PixelEraser
+    PixelEraser,
+    Diamond
   };
 
   // Member variables
@@ -586,6 +593,8 @@ private:
     QPen pen;
     QBrush brush;
     QColor text;
+    bool takesStrokeStyle = false;
+    bool highlighter = false;
   };
   struct Restyle {
     struct Part {
@@ -608,6 +617,14 @@ private:
                         const std::function<void(Style &)> &change);
   /// Keys belong to an open inline editor.
   bool isTyping() const;
+  Qt::PenStyle strokeStyle_ = Qt::SolidLine;
+  /// The current pen with the chosen stroke style, for outlined shapes.
+  QPen shapePen() const;
+  void flipSelection(bool horizontal);
+  /// Alt+drag: leave the dragged objects in place and drop copies instead.
+  bool duplicateDraggedItems();
+  /// Put the selection on @p mime as a picture for other applications.
+  void addSelectionImage(QMimeData *mime);
   bool isSelectionTool() const {
     return currentShape_ == Selection || currentShape_ == LassoSelection;
   }
