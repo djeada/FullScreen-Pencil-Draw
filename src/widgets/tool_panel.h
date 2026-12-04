@@ -32,6 +32,8 @@ public:
 signals:
   void shapeSelected(const QString &shapeType);
   void rectangleSelected();
+  void diamondSelected();
+  void strokeStyleSelected(Qt::PenStyle style);
   void circleSelected();
   void lineSelected();
   void selectionSelected();
@@ -77,6 +79,7 @@ signals:
 
 private:
   QAction *actionRectangle;
+  QAction *actionDiamond;
   QAction *actionCircle;
   QAction *actionLine;
   QAction *actionSelection;
@@ -121,6 +124,7 @@ private:
   BrushPreview *brushPreview_;
   QCheckBox *pressureSensitivityCheckBox_;
   QComboBox *fillStyleCombo_;
+  QComboBox *strokeStyleCombo_ = nullptr;
   QComboBox *brushTipCombo_;
   QColor currentColor_;
 
@@ -149,6 +153,7 @@ private slots:
 public slots:
   void onActionColor();
   void onActionRectangle();
+  void onActionDiamond();
   void onActionCircle();
   void onActionLine();
   void onActionSelection();

@@ -16,6 +16,7 @@
 #include <QDragLeaveEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
+#include <QElapsedTimer>
 #include <QFont>
 #include <QGraphicsEllipseItem>
 #include <QGraphicsItem>
@@ -208,6 +209,10 @@ public:
    */
   bool cancelActiveGesture();
 
+  /// True while the left button is drawing, erasing, moving or transforming.
+  /// History must not change underneath such a gesture.
+  bool hasDragInProgress() const;
+
 public slots:
   /// Rebuild/refresh selection handles, e.g. after undo/redo moved items.
   void updateTransformHandles();
@@ -249,6 +254,14 @@ public slots:
   void zoomIn();
   void zoomOut();
   void zoomReset();
+  /// Show the whole drawing, never magnified beyond 100% (Shift+1).
+  void zoomToFit();
+  /// Solid, dashed or dotted outlines for shapes, lines and straight arrows.
+  void setStrokeStyle(Qt::PenStyle style);
+  void setDiamondTool() { setShape("Diamond"); }
+  /// Mirror the selection about its centre (Shift+H / Shift+V).
+  void flipSelectionHorizontally() { flipSelection(true); }
+  void flipSelectionVertically() { flipSelection(false); }
   /// Export dialog (images, PDF, SVG); a .fspd choice saves the project.
   void saveToFile();
   void openFile();
@@ -311,6 +324,8 @@ protected:
   void mouseReleaseEvent(QMouseEvent *event) override;
   void mouseDoubleClickEvent(QMouseEvent *event) override;
   void keyPressEvent(QKeyEvent *event) override;
+  void keyReleaseEvent(QKeyEvent *event) override;
+  void focusOutEvent(QFocusEvent *event) override;
   void tabletEvent(QTabletEvent *event) override;
   void wheelEvent(QWheelEvent *event) override;
   void paintEvent(QPaintEvent *event) override;
@@ -350,7 +365,8 @@ private:
     Bezier,
     TextOnPath,
     Wire,
-    PixelEraser
+    PixelEraser,
+    Diamond
   };
 
   // Member variables
@@ -454,7 +470,7 @@ private:
   qreal pixelEraserHardness_ = 1.0;
   void beginPixelErase();
   void pixelEraseAt(const QPointF &scenePos);
-  void endPixelErase();
+  void endPixelErase(bool discard = false);
 
   // Painting on a raster layer (Pen tool with a Raster layer active).
   ItemId rasterStrokeItemId_;
@@ -464,7 +480,7 @@ private:
   QPen rasterStrokePen_; ///< pen of the stroke in progress
   bool beginRasterStroke(const QPointF &scenePos, const QPen &pen);
   void continueRasterStroke(const QPointF &scenePos);
-  void endRasterStroke();
+  void endRasterStroke(bool discard = false);
 
   // Brush tip
   BrushTip brushTip_;
@@ -478,7 +494,7 @@ private:
   void updateEraserPreview(const QPointF &position);
   void hideEraserPreview();
   void beginEraseStroke();
-  void endEraseStroke();
+  void endEraseStroke(bool discard = false);
   void addPoint(const QPointF &point);
   void addPressurePoint(const QPointF &point, qreal pressure);
   void eraseAt(const QPointF &point);
@@ -556,6 +572,65 @@ private:
   QGraphicsPathItem *wireTempPath_ = nullptr;    // Manhattan-routed preview
   QGraphicsEllipseItem *pinHighlight_ = nullptr; // hover highlight ring
   void cleanupTransientToolState();
+  /// Throw away the drag in progress, restoring what it already changed.
+  bool cancelDrag();
+  /// Move the selection with an arrow key; holding the key is one undo step.
+  bool nudgeSelection(const QKeyEvent *event);
+  struct Nudge {
+    QHash<ItemId, QPair<QPointF, QPointF>> positions; ///< before, after
+  };
+  std::shared_ptr<Nudge> nudge_;
+  // Temporary panning with the middle button or Space+drag, in any tool.
+  bool spaceHeld_ = false;
+  Qt::MouseButton viewPanButton_ = Qt::NoButton;
+  void panBy(const QPoint &viewDelta);
+  /// Resize the shape preview, applying Shift (square / 15°) and Alt
+  /// (from the centre). Returns the resulting end point.
+  QPointF updateShapePreview(const QPointF &end,
+                             Qt::KeyboardModifiers modifiers);
+  /// Pen, fill and text colour of one drawn part of a (grouped) object.
+  struct Style {
+    QPen pen;
+    QBrush brush;
+    QColor text;
+    bool takesStrokeStyle = false;
+    bool highlighter = false;
+  };
+  struct Restyle {
+    struct Part {
+      ItemId id;
+      QList<int> childPath; ///< empty for the item itself
+      Style before, after;
+    };
+    QString kind;
+    QList<Part> parts;
+    QElapsedTimer age;
+  };
+  std::shared_ptr<Restyle> restyle_;
+  /**
+   * @brief Apply @p change to every selected object as one undo step.
+   *
+   * Quick successive changes of the same non-empty @p kind (dragging the
+   * opacity slider, holding ']') extend that step.
+   */
+  void restyleSelection(const QString &kind,
+                        const std::function<void(Style &)> &change);
+  /// Keys belong to an open inline editor.
+  bool isTyping() const;
+  Qt::PenStyle strokeStyle_ = Qt::SolidLine;
+  /// The current pen with the chosen stroke style, for outlined shapes.
+  QPen shapePen() const;
+  void flipSelection(bool horizontal);
+  /// Alt+drag: leave the dragged objects in place and drop copies instead.
+  bool duplicateDraggedItems();
+  /// Put the selection on @p mime as a picture for other applications.
+  void addSelectionImage(QMimeData *mime);
+  bool isSelectionTool() const {
+    return currentShape_ == Selection || currentShape_ == LassoSelection;
+  }
+  bool leftButtonDown_ = false;
+  /// The rest of this press (moves and release) is to be ignored.
+  bool ignoreUntilRelease_ = false;
   /// Record a pending selection drag as one undoable move.
   void commitSelectionMove();
   /// Lock or unlock items (data + interaction flags), without history.

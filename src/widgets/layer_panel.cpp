@@ -877,6 +877,9 @@ void LayerPanel::refreshLayerList() {
 
   layerTree_->blockSignals(false);
 
+  // The rows are new: show the canvas selection on them again.
+  onCanvasSelectionChanged();
+
   updateButtonStates();
   updatePropertyControls();
 }

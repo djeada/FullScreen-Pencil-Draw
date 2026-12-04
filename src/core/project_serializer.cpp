@@ -11,6 +11,7 @@
 #include "../widgets/raster_layer_item.h"
 #include "../widgets/text_on_path_item.h"
 #include "../widgets/wire_item.h"
+#include "app_constants.h"
 #include "item_store.h"
 #include "layer.h"
 #include "raster_surface.h"
@@ -503,6 +504,8 @@ QJsonObject ProjectSerializer::serializeItem(QGraphicsItem *item,
     obj["brush"] = serializeBrush(pathItem->brush());
     obj["fillRule"] = static_cast<int>(pathItem->path().fillRule());
     obj["pathElements"] = serializePath(pathItem->path());
+    if (pathItem->data(AppConstants::HighlighterDataKey).toBool())
+      obj["highlighter"] = true;
   } else if (auto *rectItem = dynamic_cast<QGraphicsRectItem *>(item)) {
     obj["type"] = "rect";
     obj["pen"] = serializePen(rectItem->pen());
@@ -716,6 +719,8 @@ QGraphicsItem *ProjectSerializer::deserializeItem(const QJsonObject &obj,
     auto *pathItem = new QGraphicsPathItem(path);
     pathItem->setPen(deserializePen(obj["pen"].toObject()));
     pathItem->setBrush(deserializeBrush(obj["brush"].toObject()));
+    if (obj["highlighter"].toBool())
+      pathItem->setData(AppConstants::HighlighterDataKey, true);
     item = pathItem;
   } else if (type == "rect") {
     QRectF r(obj["rx"].toDouble(), obj["ry"].toDouble(), obj["rw"].toDouble(),

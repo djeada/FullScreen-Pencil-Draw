@@ -72,7 +72,7 @@ transform` and, when set, `rotation scale originX originY locked`.
 
 | `type` | Editable as | Payload |
 |---|---|---|
-| `path` | vector path | `pen`, `brush`, `fillRule`, `pathElements` |
+| `path` | vector path | `pen`, `brush`, `fillRule`, `pathElements` (+ `highlighter` for highlighter strokes; optional, ignored by older releases) |
 | `rect`, `ellipse` | vector shape | `pen`, `brush`, `rx ry rw rh` (+ `startAngle spanAngle`) |
 | `line` | vector line | `pen`, `x1 y1 x2 y2` |
 | `polygon` | vector polygon | `pen`, `brush`, `fillRule`, `points` |
