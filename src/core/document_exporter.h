@@ -72,6 +72,9 @@ public:
   void setItems(const QList<QGraphicsItem *> &items);
   /// Used as the export area when the document has no visible content.
   void setFallbackRect(const QRectF &rect) { fallbackRect_ = rect; }
+  /// The document has a page: export exactly that area, without a margin.
+  /// Ignored when exporting a selection (setItems).
+  void setPageRect(const QRectF &rect) { pageRect_ = rect; }
   /// Fill behind everything; Qt::transparent for a transparent export.
   void setBackground(const QColor &color) { background_ = color; }
 
@@ -121,6 +124,7 @@ private:
   bool useItems_ = false;
   QList<QGraphicsItem *> items_;
   QRectF fallbackRect_;
+  QRectF pageRect_;
 };
 
 #endif // DOCUMENT_EXPORTER_H

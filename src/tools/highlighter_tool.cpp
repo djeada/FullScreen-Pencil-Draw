@@ -8,7 +8,8 @@
 
 namespace {
 constexpr int kHighlighterAlpha = 96;
-constexpr qreal kMinimumHighlighterWidth = 12.0;
+// In page pixels (150 per inch): tall enough to cover a line of text.
+constexpr qreal kMinimumHighlighterWidth = 30.0;
 constexpr qreal kHighlighterWidthScale = 3.0;
 } // namespace
 
@@ -56,11 +57,13 @@ void HighlighterTool::mouseReleaseEvent(QMouseEvent *event,
   if (!event || event->button() != Qt::LeftButton)
     return; // ignore other-button releases mid-stroke
 
-  // A single-sample click still leaves a visible dab of highlight.
-  if (currentPath_ && pointBuffer_.size() <= 1) {
-    QPainterPath dotPath = currentPath_->path();
-    dotPath.lineTo(scenePos + QPointF(0.01, 0.01));
-    currentPath_->setPath(dotPath);
+  // The smoothing runs a sample behind, and draws nothing for a very short
+  // drag: finish the stroke where the button was let go. (The offset makes a
+  // plain click leave a visible dab.)
+  if (currentPath_) {
+    QPainterPath finished = currentPath_->path();
+    finished.lineTo(scenePos + QPointF(0.01, 0.01));
+    currentPath_->setPath(finished);
   }
   if (currentPath_) {
     renderer_->addDrawAction(currentPath_);

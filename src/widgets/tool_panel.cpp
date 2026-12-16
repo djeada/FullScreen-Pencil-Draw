@@ -10,6 +10,7 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLinearGradient>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QRadialGradient>
 #include <QScrollArea>
@@ -17,12 +18,17 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 
+// Outer size of a tool tile. The style sheet below sizes the content box, so
+// it subtracts 2px padding and a 1px border on each side.
+constexpr int kTileWidth = 72;
+constexpr int kTileHeight = 52;
+
 // Helper to create a tool button from an action
 static AnimatedToolButton *createToolButton(QAction *action, QWidget *parent) {
   auto *btn = new AnimatedToolButton(parent);
   btn->setDefaultAction(action);
   btn->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
-  btn->setFixedSize(56, 56);
+  btn->setFixedSize(kTileWidth, kTileHeight);
   btn->setIconSize(QSize(20, 20));
   btn->setProperty("toolTile", true);
   btn->setVariant(AnimatedButtonBase::Variant::PanelTile);
@@ -109,7 +115,7 @@ ToolPanel::ToolPanel(QWidget *parent)
   connect(actionColorSelect, &QAction::triggered, this,
           &ToolPanel::onActionColorSelect);
 
-  // Drawing tools grid (4x2) - wrapped for centering
+  // Drawing tools grid (3 columns) - wrapped for centering
   QWidget *drawGridWidget = new QWidget(container);
   QGridLayout *drawGrid = new QGridLayout(drawGridWidget);
   drawGrid->setSpacing(4);
@@ -117,14 +123,14 @@ ToolPanel::ToolPanel(QWidget *parent)
   drawGrid->addWidget(createToolButton(actionPen, drawGridWidget), 0, 0);
   drawGrid->addWidget(createToolButton(actionHighlighter, drawGridWidget), 0,
                       1);
+  drawGrid->addWidget(createToolButton(actionText, drawGridWidget), 0, 2);
   drawGrid->addWidget(createToolButton(actionEraser, drawGridWidget), 1, 0);
-  drawGrid->addWidget(createToolButton(actionText, drawGridWidget), 1, 1);
-  drawGrid->addWidget(createToolButton(actionFill, drawGridWidget), 2, 0);
-  drawGrid->addWidget(createToolButton(actionMermaid, drawGridWidget), 2, 1);
-  drawGrid->addWidget(createToolButton(actionColorSelect, drawGridWidget), 3,
-                      0);
-  drawGrid->addWidget(createToolButton(actionPixelEraser, drawGridWidget), 3,
+  drawGrid->addWidget(createToolButton(actionPixelEraser, drawGridWidget), 1,
                       1);
+  drawGrid->addWidget(createToolButton(actionFill, drawGridWidget), 1, 2);
+  drawGrid->addWidget(createToolButton(actionColorSelect, drawGridWidget), 2,
+                      0);
+  drawGrid->addWidget(createToolButton(actionMermaid, drawGridWidget), 2, 1);
   drawGridWidget->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
   mainLayout->addWidget(drawGridWidget, 0, Qt::AlignHCenter);
 
@@ -217,6 +223,18 @@ ToolPanel::ToolPanel(QWidget *parent)
   connect(actionLassoSelection, &QAction::triggered, this,
           &ToolPanel::onActionLassoSelection);
 
+  actionArea = new QAction("✂ Crop/Cut", this);
+  actionArea->setToolTip(
+      "Select an area to cut out, copy, crop, pixelate or blur (X)");
+  actionArea->setCheckable(true);
+  connect(actionArea, &QAction::triggered, this, &ToolPanel::onActionArea);
+
+  actionFreeArea = new QAction("✂ Freehand", this);
+  actionFreeArea->setToolTip("Draw around something to cut it out (Shift+X)");
+  actionFreeArea->setCheckable(true);
+  connect(actionFreeArea, &QAction::triggered, this,
+          &ToolPanel::onActionFreeArea);
+
   actionPan = new QAction("☰ Pan", this);
   actionPan->setToolTip("Pan canvas (H)");
   actionPan->setCheckable(true);
@@ -231,6 +249,93 @@ ToolPanel::ToolPanel(QWidget *parent)
   navLayout->addWidget(createToolButton(actionPan, navWidget));
   navWidget->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
   mainLayout->addWidget(navWidget, 0, Qt::AlignHCenter);
+
+  QWidget *areaWidget = new QWidget(container);
+  QHBoxLayout *areaLayout = new QHBoxLayout(areaWidget);
+  areaLayout->setSpacing(4);
+  areaLayout->setContentsMargins(0, 0, 0, 0);
+  areaLayout->addWidget(createToolButton(actionArea, areaWidget));
+  areaLayout->addWidget(createToolButton(actionFreeArea, areaWidget));
+  areaWidget->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+  mainLayout->addWidget(areaWidget, 0, Qt::AlignHCenter);
+
+  mainLayout->addWidget(createSeparator(container));
+
+  // === COLOR & OPACITY ===
+  QHBoxLayout *colorLayout = new QHBoxLayout();
+  colorLayout->setContentsMargins(0, 0, 0, 0);
+  colorLayout->setAlignment(Qt::AlignCenter);
+
+  colorPreview = new QLabel(container);
+  colorPreview->setFixedSize(44, 44);
+  colorPreview->setStyleSheet(R"(
+    QLabel { 
+      background-color: #ffffff; 
+      border: 2px solid rgba(255, 255, 255, 0.15); 
+      border-radius: 8px; 
+    }
+    QLabel:hover {
+      border: 2px solid #3b82f6;
+    }
+  )");
+  colorPreview->setToolTip("Click to pick color (K)");
+  colorPreview->setCursor(Qt::PointingHandCursor);
+  colorPreview->installEventFilter(this);
+  colorLayout->addWidget(colorPreview);
+
+  // One click for the common colours; the large swatch opens the full picker.
+  QWidget *paletteWidget = new QWidget(container);
+  QGridLayout *paletteGrid = new QGridLayout(paletteWidget);
+  paletteGrid->setSpacing(4);
+  paletteGrid->setContentsMargins(8, 0, 0, 0);
+  const struct {
+    const char *name;
+    const char *hex;
+  } swatches[] = {{"White", "#ffffff"},  {"Red", "#e03131"},
+                  {"Orange", "#f76707"}, {"Yellow", "#fcc419"},
+                  {"Green", "#2f9e44"},  {"Black", "#000000"},
+                  {"Grey", "#868e96"},   {"Blue", "#1971c2"},
+                  {"Cyan", "#0c8599"},   {"Purple", "#9c36b5"}};
+  for (int i = 0; i < 10; ++i) {
+    auto *swatch = new QToolButton(paletteWidget);
+    const QColor color(swatches[i].hex);
+    swatch->setObjectName("colorSwatch");
+    swatch->setFixedSize(22, 22);
+    swatch->setCursor(Qt::PointingHandCursor);
+    swatch->setToolTip(tr(swatches[i].name));
+    swatch->setStyleSheet(
+        QString("QToolButton { background-color: %1; border: 1px solid "
+                "rgba(128, 128, 128, 0.7); border-radius: 5px; padding: 0; }"
+                "QToolButton:hover { border: 2px solid #f97316; }")
+            .arg(color.name()));
+    connect(swatch, &QToolButton::clicked, this, [this, color]() {
+      updateColorDisplay(color);
+      emit colorSelected(color);
+    });
+    paletteGrid->addWidget(swatch, i / 5, i % 5);
+  }
+  colorLayout->addWidget(paletteWidget);
+
+  mainLayout->addLayout(colorLayout);
+
+  // Opacity slider - centered
+  opacityLabel = new QLabel("Opacity 100%", container);
+  opacityLabel->setAlignment(Qt::AlignCenter);
+  mainLayout->addWidget(opacityLabel);
+
+  QHBoxLayout *opacityLayout = new QHBoxLayout();
+  opacityLayout->setContentsMargins(0, 0, 0, 0);
+  opacityLayout->setAlignment(Qt::AlignCenter);
+  opacitySlider = new QSlider(Qt::Horizontal, container);
+  opacitySlider->setRange(0, 255);
+  opacitySlider->setValue(255);
+  opacitySlider->setMinimumWidth(80);
+  opacitySlider->setMaximumWidth(100);
+  opacitySlider->setToolTip("Brush opacity");
+  connect(opacitySlider, &QSlider::valueChanged, this,
+          &ToolPanel::onOpacityChanged);
+  opacityLayout->addWidget(opacitySlider);
+  mainLayout->addLayout(opacityLayout);
 
   mainLayout->addWidget(createSeparator(container));
 
@@ -331,49 +436,6 @@ ToolPanel::ToolPanel(QWidget *parent)
 
   mainLayout->addWidget(createSeparator(container));
 
-  // === COLOR & OPACITY ===
-  QHBoxLayout *colorLayout = new QHBoxLayout();
-  colorLayout->setContentsMargins(0, 0, 0, 0);
-  colorLayout->setAlignment(Qt::AlignCenter);
-
-  colorPreview = new QLabel(container);
-  colorPreview->setFixedSize(44, 44);
-  colorPreview->setStyleSheet(R"(
-    QLabel { 
-      background-color: #ffffff; 
-      border: 2px solid rgba(255, 255, 255, 0.15); 
-      border-radius: 8px; 
-    }
-    QLabel:hover {
-      border: 2px solid #3b82f6;
-    }
-  )");
-  colorPreview->setToolTip("Click to pick color (K)");
-  colorPreview->setCursor(Qt::PointingHandCursor);
-  colorPreview->installEventFilter(this);
-  colorLayout->addWidget(colorPreview);
-
-  mainLayout->addLayout(colorLayout);
-
-  // Opacity slider - centered
-  opacityLabel = new QLabel("Opacity", container);
-  opacityLabel->setAlignment(Qt::AlignCenter);
-  mainLayout->addWidget(opacityLabel);
-
-  QHBoxLayout *opacityLayout = new QHBoxLayout();
-  opacityLayout->setContentsMargins(0, 0, 0, 0);
-  opacityLayout->setAlignment(Qt::AlignCenter);
-  opacitySlider = new QSlider(Qt::Horizontal, container);
-  opacitySlider->setRange(0, 255);
-  opacitySlider->setValue(255);
-  opacitySlider->setMinimumWidth(80);
-  opacitySlider->setMaximumWidth(100);
-  opacitySlider->setToolTip("Brush opacity");
-  connect(opacitySlider, &QSlider::valueChanged, this,
-          &ToolPanel::onOpacityChanged);
-  opacityLayout->addWidget(opacitySlider);
-  mainLayout->addLayout(opacityLayout);
-
   // === PRESSURE SENSITIVITY ===
   pressureSensitivityCheckBox_ = new QCheckBox("Pressure", container);
   pressureSensitivityCheckBox_->setToolTip(
@@ -457,6 +519,59 @@ ToolPanel::ToolPanel(QWidget *parent)
   toggleLayout->addWidget(createToolButton(actionFilledShapes, toggleWidget));
   toggleWidget->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
   mainLayout->addWidget(toggleWidget, 0, Qt::AlignHCenter);
+
+  // Fill colour of shapes (separate from the line colour)
+  auto *fillColorButton = new QToolButton(container);
+  fillColorButton->setObjectName("fillColorButton");
+  fillColorButton->setText("Fill: line colour");
+  fillColorButton->setToolTip("Colour inside new and selected shapes");
+  fillColorButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+  fillColorButton->setPopupMode(QToolButton::InstantPopup);
+  auto *fillMenu = new QMenu(fillColorButton);
+  auto swatch = [](const QColor &color) {
+    QPixmap pixmap(14, 14);
+    pixmap.fill(color);
+    return QIcon(pixmap);
+  };
+  auto pick = [this, fillColorButton, swatch](const QColor &color,
+                                              const QString &name) {
+    fillColorButton->setIcon(color.isValid() ? swatch(color) : QIcon());
+    fillColorButton->setText("Fill: " + name);
+    emit fillColorSelected(color);
+  };
+  fillMenu->addAction("Same as line colour", this,
+                      [pick]() { pick(QColor(), "line colour"); });
+  const std::pair<const char *, const char *> fills[] = {
+      {"White", "#ffffff"}, {"Yellow", "#fff3b0"}, {"Blue", "#cfe8ff"},
+      {"Green", "#d3f4d0"}, {"Pink", "#ffd6e0"},   {"Grey", "#e5e7eb"},
+      {"Dark", "#1f2933"},
+  };
+  for (const auto &fill : fills) {
+    const QString name = fill.first;
+    const QColor color(fill.second);
+    fillMenu->addAction(swatch(color), name, this,
+                        [pick, color, name]() { pick(color, name); });
+  }
+  fillMenu->addAction("Other...", this, [this, pick]() {
+    const QColor color = QColorDialog::getColor(Qt::white, this, "Fill Colour");
+    if (color.isValid())
+      pick(color, color.name());
+  });
+  fillColorButton->setMenu(fillMenu);
+  mainLayout->addWidget(fillColorButton, 0, Qt::AlignHCenter);
+
+  auto *textSizeCombo = new QComboBox(container);
+  textSizeCombo->setObjectName("textSizeCombo");
+  textSizeCombo->addItem("Text: Auto", 0);
+  for (int size : {12, 16, 20, 28, 36, 48, 64, 96, 128})
+    textSizeCombo->addItem(QString("Text: %1 pt").arg(size), size);
+  textSizeCombo->setToolTip("Size of new and selected text");
+  textSizeCombo->setMaximumWidth(140);
+  connect(textSizeCombo, QOverload<int>::of(&QComboBox::activated), this,
+          [this, textSizeCombo]() {
+            emit textSizeSelected(textSizeCombo->currentData().toInt());
+          });
+  mainLayout->addWidget(textSizeCombo, 0, Qt::AlignHCenter);
 
   // Fill style selector
   fillStyleTextLabel_ = new QLabel("Fill Style", container);
@@ -611,49 +726,24 @@ ToolPanel::ToolPanel(QWidget *parent)
 
   mainLayout->addWidget(createSeparator(container));
 
-  // === STATUS DISPLAY ===
-  activeToolLabel = new QLabel("✎ Pen", container);
-  activeToolLabel->setStyleSheet(R"(
-    QLabel { 
-      font-weight: 600; 
-      padding: 8px 12px; 
-      background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #3b82f6, stop:1 #60a5fa); 
-      color: #ffffff; 
-      border-radius: 6px; 
-      font-size: 12px;
-      border: 1px solid rgba(255, 255, 255, 0.15);
-    }
-  )");
-  activeToolLabel->setAlignment(Qt::AlignCenter);
-  mainLayout->addWidget(activeToolLabel);
-
-  positionLabel = new QLabel("X: 0  Y: 0", container);
-  positionLabel->setStyleSheet(R"(
-    QLabel { 
-      padding: 6px 10px; 
-      background-color: rgba(0, 0, 0, 0.3); 
-      color: #a0a0a8; 
-      border-radius: 6px; 
-      border: 1px solid rgba(255, 255, 255, 0.05);
-      font-size: 11px;
-      font-weight: 500;
-    }
-  )");
-  positionLabel->setAlignment(Qt::AlignCenter);
-  mainLayout->addWidget(positionLabel);
-
   mainLayout->addStretch();
 
   scrollArea->setWidget(container);
   setWidget(scrollArea);
 
-  // Leave enough room for content plus the vertical scrollbar without
-  // clipping button rows when docked.
-  setMinimumWidth(236);
-  resize(236, height());
   connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this,
           [this]() { applyTheme(); });
   applyTheme();
+  // Wide enough for the three tile columns plus the vertical scrollbar, so no
+  // button is cut off when docked.
+  container->ensurePolished();
+  mainLayout->activate();
+  const int contentWidth = 3 * kTileWidth + 2 * 4 + 2 * 8;
+  const int panelWidth =
+      qMax(contentWidth, container->minimumSizeHint().width()) +
+      scrollArea->verticalScrollBar()->sizeHint().width();
+  setMinimumWidth(panelWidth);
+  resize(panelWidth, height());
   for (QWidget *control : findChildren<QWidget *>())
     if (qobject_cast<QComboBox *>(control) ||
         qobject_cast<QAbstractSlider *>(control))
@@ -699,10 +789,11 @@ void ToolPanel::applyTheme() {
         font-weight: 600;
       }
       QToolButton[toolTile="true"] {
-        min-width: 56px;
-        min-height: 56px;
-        max-width: 56px;
-        max-height: 56px;
+        min-width: 66px;
+        min-height: 46px;
+        max-width: 66px;
+        max-height: 46px;
+        padding: 2px;
         font-size: 10px;
         background-color: #17212b;
         border: 1px solid rgba(255, 244, 230, 0.08);
@@ -780,10 +871,11 @@ void ToolPanel::applyTheme() {
         font-weight: 600;
       }
       QToolButton[toolTile="true"] {
-        min-width: 56px;
-        min-height: 56px;
-        max-width: 56px;
-        max-height: 56px;
+        min-width: 66px;
+        min-height: 46px;
+        max-width: 66px;
+        max-height: 46px;
+        padding: 2px;
         font-size: 10px;
         background-color: #fff9f1;
       }
@@ -891,30 +983,8 @@ void ToolPanel::applyTheme() {
                selection-color: #fffaf4;
                border: 1px solid #ddcfbc;
              })";
-  const QString positionStyle = darkTheme ? R"(QLabel {
-               padding: 6px 10px;
-               background-color: #131b23;
-               color: #d0c4b7;
-               border-radius: 8px;
-               border: 1px solid rgba(255, 244, 230, 0.06);
-               font-size: 11px;
-               font-weight: 600;
-             })"
-                                          : R"(QLabel {
-               padding: 6px 10px;
-               background-color: #fff9f1;
-               color: #7a6858;
-               border-radius: 8px;
-               border: 1px solid #e3d5c6;
-               font-size: 11px;
-               font-weight: 600;
-             })";
-
   if (brushSizeLabel) {
     brushSizeLabel->setStyleSheet(valueLabelStyle);
-  }
-  if (activeToolLabel) {
-    activeToolLabel->setStyleSheet(valueLabelStyle);
   }
   if (zoomLabel) {
     zoomLabel->setStyleSheet(valueLabelStyle);
@@ -944,14 +1014,13 @@ void ToolPanel::applyTheme() {
   if (strokeStyleCombo_) {
     strokeStyleCombo_->setStyleSheet(comboStyle);
   }
-  if (positionLabel) {
-    positionLabel->setStyleSheet(positionStyle);
-  }
 
   updateColorDisplay(currentColor_);
 }
 
 void ToolPanel::clearActiveToolStyles() {
+  actionArea->setChecked(false);
+  actionFreeArea->setChecked(false);
   actionPen->setChecked(false);
   actionHighlighter->setChecked(false);
   actionEraser->setChecked(false);
@@ -975,16 +1044,8 @@ void ToolPanel::clearActiveToolStyles() {
 }
 
 void ToolPanel::setActiveTool(const QString &toolName) {
-  static const QHash<QString, QString> toolIcons = {
-      {"Pen", "✎"},           {"Highlighter", "▉"},  {"Object Eraser", "⌫"},
-      {"Pixel Eraser", "▨"},  {"Text", "T"},         {"Mermaid", "⬡"},
-      {"Fill", "◉"},          {"Color Select", "◎"}, {"Line", "╱"},
-      {"Arrow", "➤"},         {"Curved Arrow", "↪"}, {"Wire", "⏚"},
-      {"Rectangle", "▢"},     {"Circle", "◯"},       {"Select", "⬚"},
-      {"Lasso Select", "⛶"},  {"Pan", "☰"},          {"Bezier", "⌇"},
-      {"Text on Path", "⌇T"}, {"Diamond", "◇"}};
-  QString icon = toolIcons.value(toolName, "•");
-  activeToolLabel->setText(icon + " " + toolName);
+  activeTool_ = toolName;
+  emit activeToolChanged(toolName);
 }
 
 void ToolPanel::updateBrushSizeDisplay(int size) {
@@ -1020,10 +1081,8 @@ void ToolPanel::updateZoomDisplay(double zoom) {
 }
 void ToolPanel::updateOpacityDisplay(int opacity) {
   opacitySlider->setValue(opacity);
-}
-void ToolPanel::updatePositionDisplay(const QPointF &pos) {
-  positionLabel->setText(
-      QString("X:%1 Y:%2").arg(qRound(pos.x())).arg(qRound(pos.y())));
+  opacityLabel->setText(
+      tr("Opacity %1%").arg(qRound(opacitySlider->value() * 100.0 / 255.0)));
 }
 void ToolPanel::updateFilledShapesDisplay(bool filled) {
   actionFilledShapes->setChecked(filled);
@@ -1134,6 +1193,18 @@ void ToolPanel::onActionSelection() {
   emit shapeSelected("Selection");
   emit selectionSelected();
 }
+void ToolPanel::onActionArea() {
+  clearActiveToolStyles();
+  actionArea->setChecked(true);
+  setActiveTool("Crop/Cut Area");
+  emit areaSelected();
+}
+void ToolPanel::onActionFreeArea() {
+  clearActiveToolStyles();
+  actionFreeArea->setChecked(true);
+  setActiveTool("Freehand Cut");
+  emit freeAreaSelected();
+}
 void ToolPanel::onActionLassoSelection() {
   clearActiveToolStyles();
   actionLassoSelection->setChecked(true);
@@ -1163,7 +1234,7 @@ void ToolPanel::onActionTextOnPath() {
 void ToolPanel::onActionColor() {
   QColor color = QColorDialog::getColor(
       currentColor_.isValid() ? currentColor_ : QColor(Qt::white), this,
-      "Select Color", QColorDialog::ShowAlphaChannel);
+      "Select Color");
   if (color.isValid()) {
     updateColorDisplay(color);
     emit colorSelected(color);
@@ -1172,6 +1243,8 @@ void ToolPanel::onActionColor() {
 
 void ToolPanel::onOpacityChanged(int value) {
   int boundedValue = qBound(0, value, 255);
+  opacityLabel->setText(
+      tr("Opacity %1%").arg(qRound(boundedValue * 100.0 / 255.0)));
   emit opacitySelected(boundedValue);
 }
 void ToolPanel::onActionIncreaseBrush() { emit increaseBrushSize(); }

@@ -105,6 +105,9 @@ void PenTool::mouseReleaseEvent(QMouseEvent *event,
     dotPath.lineTo(pt + QPointF(0.01, 0.01));
     currentPath_->setPath(dotPath);
   }
+  if (currentStroke_) {
+    currentStroke_->finishStroke();
+  }
   if (currentItem_) {
     renderer_->addDrawAction(currentItem_);
   }

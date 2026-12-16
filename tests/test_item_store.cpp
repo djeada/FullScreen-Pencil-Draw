@@ -18,6 +18,9 @@
 #include "../src/core/item_store.h"
 #include "../src/core/layer.h"
 #include "../src/core/scene_controller.h"
+#include "../src/widgets/electronics_elements.h"
+#include "../src/widgets/element_factory.h"
+#include "../src/widgets/wire_item.h"
 #include <QGraphicsItemGroup>
 #include <QGraphicsPathItem>
 #include <QGraphicsRectItem>
@@ -936,6 +939,195 @@ private slots:
 
     Layer moved(std::move(original));
     QCOMPARE(moved.blendMode(), Layer::BlendMode::Overlay);
+  }
+
+  void testNewItemDrawsAboveOlderOnesAfterDeletions() {
+    QGraphicsScene scene;
+    SceneController controller(&scene);
+    LayerManager layers(&scene);
+    controller.setLayerManager(&layers);
+
+    const ItemId a = controller.addItem(new QGraphicsRectItem());
+    const ItemId b = controller.addItem(new QGraphicsRectItem());
+    const ItemId c = controller.addItem(new QGraphicsRectItem());
+    controller.removeItem(a, true);
+    controller.removeItem(b, true);
+    const ItemId d = controller.addItem(new QGraphicsRectItem());
+    QVERIFY(controller.item(d)->zValue() > controller.item(c)->zValue());
+  }
+
+  void testRemovalClosesZGapsAndAnnouncesTheChange() {
+    QGraphicsScene scene;
+    SceneController controller(&scene);
+    LayerManager layers(&scene);
+    controller.setLayerManager(&layers);
+    const ItemId a = controller.addItem(new QGraphicsRectItem());
+    const ItemId b = controller.addItem(new QGraphicsRectItem());
+    QCoreApplication::processEvents();
+
+    QSignalSpy changed(&layers, &LayerManager::layerContentsChanged);
+    controller.removeItem(a, true);
+    QVERIFY(changed.wait(1000));
+    QCOMPARE(changed.count(), 1);
+    QCOMPARE(controller.item(b)->zValue(), 0.0);
+  }
+
+  void testDeleteLayerTakesAttachedWiresAlong() {
+    QGraphicsScene scene;
+    SceneController controller(&scene);
+    LayerManager layers(&scene);
+    controller.setLayerManager(&layers);
+    auto *r1 = new ResistorElement();
+    auto *r2 = new ResistorElement();
+    controller.addItem(r1);
+    controller.addItem(r2);
+    layers.createLayer("Wires");
+    layers.setActiveLayer(1);
+    auto *wire = new WireItem(r1, 1, r2, 0);
+    const ItemId wireId = controller.addItem(wire);
+
+    QVERIFY(layers.deleteLayer(0, true));
+    QVERIFY2(!controller.item(wireId), "wire must not stay behind");
+    QCOMPARE(layers.layer(0)->itemCount(), 0);
+    QVERIFY(controller.itemStore()->parkedItem(wireId));
+  }
+
+  void testDuplicateLayerCopiesWires() {
+    QGraphicsScene scene;
+    SceneController controller(&scene);
+    LayerManager layers(&scene);
+    controller.setLayerManager(&layers);
+    auto *r1 =
+        static_cast<ElectronicsElementItem *>(createDiagramElement("resistor"));
+    auto *r2 =
+        static_cast<ElectronicsElementItem *>(createDiagramElement("resistor"));
+    r2->setPos(300, 0);
+    controller.addItem(r1);
+    controller.addItem(new WireItem(r1, 1, r2, 0));
+    controller.addItem(r2); // listed after the wire that connects it
+
+    Layer *copy = layers.duplicateLayer(0);
+    QVERIFY(copy);
+    QCOMPARE(copy->itemCount(), 3);
+    auto *wire = dynamic_cast<WireItem *>(copy->items().at(1));
+    QVERIFY2(wire, "wires must be duplicated too, in the same position");
+    // It connects the copied elements, not the originals.
+    QCOMPARE(static_cast<QGraphicsItem *>(wire->sourceElement()),
+             copy->items().at(0));
+    QCOMPARE(static_cast<QGraphicsItem *>(wire->destElement()),
+             copy->items().at(2));
+  }
+
+  void testMoveItemsToLayerKeepsOrderAndAppliesLayerState() {
+    QGraphicsScene scene;
+    SceneController controller(&scene);
+    LayerManager layers(&scene);
+    controller.setLayerManager(&layers);
+    const ItemId a = controller.addItem(new QGraphicsRectItem());
+    const ItemId b = controller.addItem(new QGraphicsRectItem());
+    const ItemId c = controller.addItem(new QGraphicsRectItem());
+    Layer *top = layers.createLayer("Top");
+    top->setOpacity(0.5);
+    layers.setActiveLayer(1);
+    const ItemId d = controller.addItem(new QGraphicsRectItem());
+
+    QVERIFY(layers.moveItemsToLayer({a, c}, top->id(), 0));
+    QCOMPARE(layers.layer(0)->itemIds(), QList<ItemId>({b}));
+    QCOMPARE(top->itemIds(), QList<ItemId>({a, c, d}));
+    QCOMPARE(controller.item(a)->opacity(), 0.5);
+    QVERIFY(controller.item(a)->zValue() > controller.item(b)->zValue());
+    QVERIFY(controller.item(d)->zValue() > controller.item(c)->zValue());
+    // Dropping them where they already are changes nothing.
+    QVERIFY(!layers.moveItemsToLayer({a, c}, top->id(), 0));
+  }
+
+  void testMoveLayerKeepsTheSameLayerActive() {
+    QGraphicsScene scene;
+    LayerManager layers(&scene);
+    Layer *bottom = layers.layer(0);
+    layers.createLayer("Middle");
+    Layer *top = layers.createLayer("Top");
+    layers.setActiveLayer(0);
+
+    QVERIFY(layers.moveLayer(0, 2));
+    QCOMPARE(layers.layer(2), bottom);
+    QCOMPARE(layers.layer(1), top);
+    QCOMPARE(layers.activeLayer(), bottom);
+    QVERIFY(!layers.moveLayer(1, 1));
+    QVERIFY(!layers.moveLayer(1, 3));
+  }
+
+  void testRestoreStateDoesNotOrphanLaterContent() {
+    QGraphicsScene scene;
+    SceneController controller(&scene);
+    LayerManager layers(&scene);
+    controller.setLayerManager(&layers);
+    const LayerStackState before = layers.captureState();
+
+    // Something that records no history adds a layer with content.
+    layers.createLayer("Later");
+    layers.setActiveLayer(1);
+    const ItemId id = controller.addItem(new QGraphicsRectItem());
+
+    layers.restoreState(before);
+    QCOMPARE(layers.layerCount(), 2);
+    Layer *home = layers.findLayerForItem(id);
+    QVERIFY2(home, "item must stay in a layer");
+    QCOMPARE(home->name(), QStringLiteral("Later"));
+  }
+
+  void testRestoreStateKeepsChangesTheEditDidNotMake() {
+    QGraphicsScene scene;
+    LayerManager layers(&scene);
+    layers.createLayer("Upper");
+    const LayerStackState before = layers.captureState();
+    QVERIFY(layers.moveLayer(0, 1));
+    const LayerStackState after = layers.captureState();
+
+    // Renamed and hidden after the move, which is then undone.
+    Layer *upper = layers.layer(0);
+    upper->setName("Sketch");
+    upper->setVisible(false);
+    layers.restoreState(before, &after);
+    QCOMPARE(layers.layer(1), upper);
+    QCOMPARE(upper->name(), QStringLiteral("Sketch"));
+    QVERIFY(!upper->isVisible());
+  }
+
+  void testScaleLayerSkipsLockedObjects() {
+    QGraphicsScene scene;
+    SceneController controller(&scene);
+    LayerManager layers(&scene);
+    controller.setLayerManager(&layers);
+    auto *photo = new QGraphicsRectItem(0, 0, 400, 300);
+    photo->setData(0, "locked");
+    auto *overlay = new QGraphicsRectItem(10, 10, 20, 20);
+    controller.addItem(photo);
+    controller.addItem(overlay);
+
+    controller.scaleLayer(layers.layer(0), 2.0, 2.0);
+    QVERIFY(photo->transform().isIdentity());
+    QCOMPARE(overlay->sceneBoundingRect().center(), QPointF(20, 20));
+    QVERIFY(!overlay->transform().isIdentity());
+  }
+
+  void testScaleLayerLeavesWiresOnTheirPins() {
+    QGraphicsScene scene;
+    SceneController controller(&scene);
+    LayerManager layers(&scene);
+    controller.setLayerManager(&layers);
+    auto *r1 = new ResistorElement();
+    auto *r2 = new ResistorElement();
+    r2->setPos(300, 0);
+    controller.addItem(r1);
+    controller.addItem(r2);
+    auto *wire = new WireItem(r1, 1, r2, 0);
+    controller.addItem(wire);
+
+    controller.scaleLayer(layers.layer(0), 2.0, 2.0);
+    QVERIFY(wire->transform().isIdentity());
+    QCOMPARE(wire->mapToScene(wire->path().pointAtPercent(0)),
+             r1->pinScenePos(1));
   }
 };
 

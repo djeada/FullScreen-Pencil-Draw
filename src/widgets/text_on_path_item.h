@@ -22,7 +22,7 @@ class TextOnPathItem : public QGraphicsObject {
 public:
   /// Where each character is drawn: centred on the path at its arc length.
   struct GlyphPlacement {
-    QChar character;
+    QString character; ///< one grapheme (may be several UTF-16 units)
     QPointF position;
     qreal angle; ///< degrees, as QPainterPath::angleAtPercent()
     qreal width;
@@ -33,6 +33,7 @@ public:
   ~TextOnPathItem() override;
 
   QRectF boundingRect() const override;
+  QPainterPath shape() const override;
   void paint(QPainter *painter, const QStyleOptionGraphicsItem *option,
              QWidget *widget) override;
 

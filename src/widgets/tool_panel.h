@@ -24,12 +24,13 @@ public:
   void updateColorDisplay(const QColor &color);
   void updateZoomDisplay(double zoom);
   void updateOpacityDisplay(int opacity);
-  void updatePositionDisplay(const QPointF &pos);
   void updateFilledShapesDisplay(bool filled);
   void updateGridDisplay(bool visible);
   void setActiveTool(const QString &toolName);
+  QString activeTool() const { return activeTool_; }
 
 signals:
+  void activeToolChanged(const QString &toolName);
   void shapeSelected(const QString &shapeType);
   void rectangleSelected();
   void diamondSelected();
@@ -38,6 +39,10 @@ signals:
   void lineSelected();
   void selectionSelected();
   void lassoSelectionSelected();
+  void areaSelected();     ///< Select Area (rectangle)
+  void freeAreaSelected(); ///< Select Area (freehand)
+  void textSizeSelected(int pointSize);
+  void fillColorSelected(const QColor &color); ///< invalid: same as line
   void penSelected();
   void highlighterSelected();
   void eraserSelected(); ///< Object Eraser
@@ -84,6 +89,8 @@ private:
   QAction *actionLine;
   QAction *actionSelection;
   QAction *actionLassoSelection;
+  QAction *actionArea;
+  QAction *actionFreeArea;
   QAction *actionPen;
   QAction *actionHighlighter;
   QAction *actionEraser; ///< Object Eraser
@@ -114,10 +121,8 @@ private:
 
   QLabel *brushSizeLabel;
   QLabel *colorPreview;
-  QLabel *activeToolLabel;
   QLabel *zoomLabel;
   QLabel *opacityLabel;
-  QLabel *positionLabel;
   QLabel *brushTipTextLabel_;
   QLabel *fillStyleTextLabel_;
   QSlider *opacitySlider;
@@ -127,6 +132,7 @@ private:
   QComboBox *strokeStyleCombo_ = nullptr;
   QComboBox *brushTipCombo_;
   QColor currentColor_;
+  QString activeTool_ = QStringLiteral("Pen");
 
   void applyTheme();
   void clearActiveToolStyles();
@@ -158,6 +164,8 @@ public slots:
   void onActionLine();
   void onActionSelection();
   void onActionLassoSelection();
+  void onActionArea();
+  void onActionFreeArea();
   void onActionPen();
   void onActionHighlighter();
   void onActionEraser();

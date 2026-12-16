@@ -150,9 +150,13 @@ public:
   /**
    * @brief Load a PDF file
    * @param filePath Path to the PDF file
+   * @param password Password of an encrypted file
    * @return true if loading started successfully
    */
-  bool load(const QString &filePath);
+  bool load(const QString &filePath, const QString &password = QString());
+
+  /// User-facing description of a load failure.
+  static QString errorText(QPdfDocument::Error error, const QString &filePath);
 
   /**
    * @brief Close the current document

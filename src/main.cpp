@@ -15,7 +15,7 @@ int main(int argc, char *argv[]) {
   ThemeManager::instance();
 
   MainWindow window;
-  window.showFullScreen(); // or window.showMaximized();
+  window.showAtStartup(); // full screen unless the user left it (F11)
 
   // `FullScreen-Pencil-Draw file.fspd` (or a file manager's "Open with").
   const QStringList args = app.arguments();

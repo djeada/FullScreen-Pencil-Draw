@@ -4,8 +4,8 @@
  *        connection pins on ElectronicsElementItem components.
  *
  * The wire automatically follows the connected elements when they are moved.
- * Selecting a wire auto-selects its connected elements so that drags,
- * rotations, and scales operate on the whole subcircuit.
+ * Clicking a wire selects the wire alone; dragging it moves the connected
+ * elements with it.
  */
 #ifndef WIRE_ITEM_H
 #define WIRE_ITEM_H
@@ -25,9 +25,9 @@ enum class PinDir;
  * When either element is moved the wire updates automatically (driven by
  * ElectronicsElementItem::itemChange).
  *
- * Selecting a wire automatically co-selects the connected elements so
- * that drag, rotate, scale, and other transforms work on the subcircuit
- * as a unit.
+ * Clicking a wire selects only the wire, so it can be deleted on its own.
+ * While the button is held the connected elements are selected too, so a
+ * drag moves the subcircuit as a unit.
  */
 class WireItem : public QGraphicsPathItem {
 public:
@@ -56,12 +56,15 @@ public:
   enum { Type = UserType + 200 };
   int type() const override { return Type; }
 
+  QRectF boundingRect() const override;
+
 protected:
   void paint(QPainter *painter, const QStyleOptionGraphicsItem *option,
              QWidget *widget) override;
   QPainterPath shape() const override;
   QVariant itemChange(GraphicsItemChange change,
                       const QVariant &value) override;
+  void mousePressEvent(QGraphicsSceneMouseEvent *event) override;
 
 private:
   ElectronicsElementItem *srcElem_;

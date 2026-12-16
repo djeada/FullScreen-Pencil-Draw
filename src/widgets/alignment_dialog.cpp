@@ -3,7 +3,9 @@
  * @brief Implementation of the AlignmentDialog.
  */
 #include "alignment_dialog.h"
+#include <QButtonGroup>
 #include <QDialogButtonBox>
+#include <QGridLayout>
 #include <QGroupBox>
 #include <QLabel>
 #include <QPushButton>
@@ -19,7 +21,29 @@ AlignmentDialog::AlignmentDialog(int selectedCount, QWidget *parent)
   mainLayout->setContentsMargins(24, 24, 24, 24);
   mainLayout->setSpacing(18);
 
-  QGroupBox *group = new QGroupBox("Alignment Mode", this);
+  auto *buttons = new QButtonGroup(this);
+  QGroupBox *places = new QGroupBox("Position", this);
+  auto *grid = new QGridLayout(places);
+  const QList<QPair<QString, AlignmentMode>> choices{
+      {"Left edges", AlignmentMode::Left},
+      {"Centres (column)", AlignmentMode::Center},
+      {"Right edges", AlignmentMode::Right},
+      {"Top edges", AlignmentMode::Top},
+      {"Middles (row)", AlignmentMode::Middle},
+      {"Bottom edges", AlignmentMode::Bottom},
+      {"Space evenly across", AlignmentMode::DistributeAcross},
+      {"Space evenly down", AlignmentMode::DistributeDown}};
+  for (int i = 0; i < choices.size(); ++i) {
+    auto *radio = new QRadioButton(choices.at(i).first, places);
+    const bool spacing = i >= 6;
+    radio->setEnabled(selectedCount >= (spacing ? 3 : 2));
+    grid->addWidget(radio, spacing ? 3 : i % 3, spacing ? i - 6 : i / 3);
+    buttons->addButton(radio);
+    positions_.append({radio, choices.at(i).second});
+  }
+  mainLayout->addWidget(places);
+
+  QGroupBox *group = new QGroupBox("Rotation", this);
   QVBoxLayout *groupLayout = new QVBoxLayout(group);
   groupLayout->setSpacing(12);
 
@@ -35,6 +59,9 @@ AlignmentDialog::AlignmentDialog(int selectedCount, QWidget *parent)
   alignPerpendicularRadio_ = new QRadioButton(
       "Make perpendicular (90° from the first selected item)", group);
   groupLayout->addWidget(alignPerpendicularRadio_);
+  buttons->addButton(alignToAxesRadio_);
+  buttons->addButton(alignParallelRadio_);
+  buttons->addButton(alignPerpendicularRadio_);
 
   // Disable multi-item options when fewer than 2 items are selected
   bool multiItem = selectedCount >= 2;
@@ -60,6 +87,9 @@ AlignmentDialog::AlignmentDialog(int selectedCount, QWidget *parent)
 }
 
 AlignmentMode AlignmentDialog::alignmentMode() const {
+  for (const auto &[radio, mode] : positions_)
+    if (radio->isChecked())
+      return mode;
   if (alignParallelRadio_->isChecked())
     return AlignmentMode::AlignParallel;
   if (alignPerpendicularRadio_->isChecked())

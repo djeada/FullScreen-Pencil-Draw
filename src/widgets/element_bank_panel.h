@@ -13,11 +13,13 @@
 #include <QDockWidget>
 #include <QHash>
 #include <QPainterPath>
+#include <QSet>
 #include <QString>
 #include <QVariantAnimation>
 #include <QVector>
 #include <QWidget>
 
+class QLineEdit;
 class QScrollArea;
 class QVBoxLayout;
 
@@ -95,6 +97,7 @@ public:
 
   void setCollapsed(bool collapsed);
   bool isCollapsed() const { return collapsed_; }
+  QString title() const { return title_; }
 
 signals:
   void elementClicked(const QString &elementId);
@@ -154,7 +157,8 @@ private:
  *
  * A single panel covers both Architecture and Electronics domains, with a
  * segmented control at the top to switch between them.  Elements are
- * organised into collapsible categories with custom-painted cards.
+ * organised into collapsible categories with custom-painted cards. A search
+ * field filters the elements of both domains.
  */
 class ElementBankPanel : public QDockWidget {
   Q_OBJECT
@@ -172,6 +176,9 @@ signals:
    */
   void elementSelected(const QString &elementId);
 
+protected:
+  bool eventFilter(QObject *watched, QEvent *event) override;
+
 private:
   /// Populate the built-in element library.
   static QVector<ElementInfo> defaultElements();
@@ -179,15 +186,20 @@ private:
   /// Return only elements belonging to the given domain.
   static QVector<ElementInfo> elementsForDomain(Domain domain);
 
+  /// Elements to show: the search matches, or else the current domain.
+  QVector<ElementInfo> visibleElements() const;
+
   void switchDomain(int index);
-  void buildDomainContent(Domain domain);
+  void buildContent();
   void applyTheme();
 
   DomainSwitcher *switcher_;
+  QLineEdit *searchEdit_;
   QScrollArea *scrollArea_;
   QWidget *contentWidget_;
   QVBoxLayout *contentLayout_;
   Domain currentDomain_ = Domain::Architecture;
+  QSet<QString> collapsedCategories_; ///< survives rebuilding the list
 };
 
 #endif // ELEMENT_BANK_PANEL_H

@@ -91,6 +91,11 @@ public:
   /// Returns the element's display label.
   QString label() const { return label_; }
 
+  /// Renames the element, e.g. "Server" to "Billing API".
+  void setLabel(const QString &label);
+  /// Whether it carries a name other than its type's.
+  bool isRenamed() const { return label_ != typeName_; }
+
   // --- Pin / connection API -------------------------------------------
 
   /// Returns the list of connection pins for this element.
@@ -132,6 +137,7 @@ protected:
 
 private:
   QString label_;
+  QString typeName_;
   IconKind iconKind_;
   QColor accentColor_;
   QSet<WireItem *> connectedWires_;
@@ -146,9 +152,12 @@ private:
   QPixmap cachedPixmap_;
   qreal cachedPixmapScale_ = 1.0;
   bool cachedDark_ = false;
+  int cachedMirror_ = 0; ///< see mirrorOf()
 
   void initPaintCache();
   void renderToPixmap(qreal scale = 1.0);
+  /// Symbol, pin dots and label in item coordinates.
+  void drawSymbol(QPainter *painter) const;
 
   /// Initialise default pin layout based on icon kind.
   void initPins();

@@ -33,11 +33,17 @@ public:
   bool itemsSelectable() const override { return false; }
 
 private:
-  void eraseAt(const QPointF &point);
+  /// The eraser's width in scene units: its size is given in screen pixels.
+  qreal diameter() const;
+  /// Erases everything between the previous point and this one.
+  void sweepTo(const QPointF &point);
+  void eraseArea(const QPainterPath &area);
   void updatePreview(const QPointF &position);
   void hidePreview();
 
   QGraphicsEllipseItem *eraserPreview_;
+  QPointF lastPoint_;
+  bool sweeping_ = false;
   // Note: eraserPreview_ is a UI helper, NOT registered with ItemStore.
   // This prevents SceneController::clearAll() from deleting it while
   // this tool still holds a pointer to it.

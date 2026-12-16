@@ -16,7 +16,9 @@ jobs:
         include:
           - os: ubuntu-22.04
             qt_arch: gcc_64
-          - os: macos-latest
+          # Pinned as in build-and-test.yml: newer SDKs no longer ship the AGL
+          # framework that Qt's OpenGL wrapper still links.
+          - os: macos-15
             qt_arch: clang_64
           - os: windows-latest
             qt_arch: win64_msvc2022_64
@@ -33,6 +35,7 @@ jobs:
           cache: true
           version: 6.6.3
           arch: ${{ matrix.qt_arch }}
+          modules: qtpdf
 
       - name: Setup Python (Windows)
         if: runner.os == 'Windows'
@@ -53,6 +56,7 @@ jobs:
           version: ${{ matrix.qt_version }}
           host: windows
           arch: ${{ matrix.qt_arch }}
+          modules: qtpdf
           cache: true
           aqtversion: '==3.3.0'
           tools-only: false
@@ -69,7 +73,7 @@ jobs:
           try {
             python -m aqt install-qt windows desktop ${{ matrix.qt_version }} ${{ matrix.qt_arch }} `
               --outputdir "$qtRoot" `
-              -m qtmultimedia qt5compat qtdeclarative
+              -m qtpdf qtmultimedia qt5compat qtdeclarative
           } catch {
             Write-Warning "Explicit module install failed. Falling back to '-m all'. Error: $($_.Exception.Message)"
             python -m aqt install-qt windows desktop ${{ matrix.qt_version }} ${{ matrix.qt_arch }} `

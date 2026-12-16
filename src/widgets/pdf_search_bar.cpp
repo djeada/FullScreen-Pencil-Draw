@@ -16,6 +16,10 @@ PdfSearchBar::PdfSearchBar(QWidget *parent) : QFrame(parent) {
   setFrameStyle(QFrame::StyledPanel | QFrame::Raised);
   setAutoFillBackground(true);
   setFixedHeight(40);
+  // The bar floats on the page: clicks on it must not reach the viewer (they
+  // drew on the document), and it needs a normal pointer, not the tool's.
+  setAttribute(Qt::WA_NoMousePropagation);
+  setCursor(Qt::ArrowCursor);
   hide();
 
   setStyleSheet(R"(
@@ -149,10 +153,15 @@ void PdfSearchBar::deactivate() {
   emit closed();
 }
 
-void PdfSearchBar::setMatchInfo(int current, int total) {
+void PdfSearchBar::setMatchInfo(int current, int total, bool searching) {
   if (total == 0) {
     if (searchInput_->text().isEmpty()) {
       matchLabel_->clear();
+    } else if (searching) {
+      matchLabel_->setStyleSheet(
+          "QLabel { color: #a0a0a8; font-size: 12px; padding: 0 4px; "
+          "min-width: 60px; }");
+      matchLabel_->setText(tr("Searching..."));
     } else {
       matchLabel_->setText(tr("No results"));
       matchLabel_->setStyleSheet(R"(

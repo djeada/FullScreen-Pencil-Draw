@@ -11,7 +11,7 @@ LineTool::~LineTool() = default;
 
 QGraphicsItem *LineTool::createShape(const QPointF &startPos) {
   auto *line = new QGraphicsLineItem(QLineF(startPos, startPos));
-  line->setPen(renderer_->currentPen());
+  line->setPen(shapePen());
   return line;
 }
 

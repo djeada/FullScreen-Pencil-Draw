@@ -3,6 +3,7 @@
  * @brief Shared fill operations for canvas and tool-based renderers.
  */
 #include "fill_utils.h"
+#include "../widgets/brush_stroke_item.h"
 #include "../widgets/latex_text_item.h"
 #include "../widgets/mermaid_text_item.h"
 #include "action.h"
@@ -15,6 +16,7 @@
 #include <QGraphicsPixmapItem>
 #include <QGraphicsPolygonItem>
 #include <QGraphicsTextItem>
+#include <QPointer>
 #include <QSet>
 #include <QtGlobal>
 #include <algorithm>
@@ -131,7 +133,8 @@ bool isFillableItem(QGraphicsItem *item) {
          dynamic_cast<QGraphicsTextItem *>(item) ||
          dynamic_cast<LatexTextItem *>(item) ||
          dynamic_cast<MermaidTextItem *>(item) ||
-         dynamic_cast<QGraphicsPixmapItem *>(item);
+         dynamic_cast<QGraphicsPixmapItem *>(item) ||
+         dynamic_cast<BrushStrokeItem *>(item);
 }
 
 bool applyFillToItem(QGraphicsItem *item, ItemStore *store, const QBrush &brush,
@@ -176,6 +179,29 @@ bool applyFillToItem(QGraphicsItem *item, ItemStore *store, const QBrush &brush,
   };
 
   std::vector<std::unique_ptr<Action>> actions;
+
+  if (auto *stroke = dynamic_cast<BrushStrokeItem *>(item)) {
+    const QColor oldColor = stroke->color();
+    QColor newColor = color;
+    newColor.setAlpha(oldColor.alpha()); // its opacity is in the pixels
+    if (oldColor == newColor) {
+      return false;
+    }
+    stroke->setColor(newColor);
+    ItemId id = resolveItemId();
+    if (store && id.isValid()) {
+      auto apply = [guard = QPointer<ItemStore>(store), id](const QColor &c) {
+        if (auto *target = dynamic_cast<BrushStrokeItem *>(
+                guard ? guard->item(id) : nullptr)) {
+          target->setColor(c);
+        }
+      };
+      outAction = std::make_unique<CallbackAction>(
+          QStringLiteral("Fill"), [apply, oldColor]() { apply(oldColor); },
+          [apply, newColor]() { apply(newColor); });
+    }
+    return true;
+  }
 
   if (auto *polygon = dynamic_cast<QGraphicsPolygonItem *>(item)) {
     bool changed = false;

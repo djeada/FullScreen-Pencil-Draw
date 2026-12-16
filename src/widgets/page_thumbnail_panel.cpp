@@ -114,7 +114,27 @@ PageThumbnailPanel::PageThumbnailPanel(PdfViewer *viewer, QWidget *parent)
             &PageThumbnailPanel::onPageChanged);
     connect(pdfViewer_, &PdfViewer::darkModeChanged, this,
             [this]() { refreshThumbnails(); });
+    // Thumbnails show the annotations too.
+    connect(pdfViewer_, &PdfViewer::documentModified, this,
+            [this]() { markChanged(pdfViewer_->currentPage()); });
+    connect(pdfViewer_, &PdfViewer::annotationsChanged, this,
+            &PageThumbnailPanel::markChanged);
   }
+
+  changedTimer_ = new QTimer(this);
+  changedTimer_->setSingleShot(true);
+  changedTimer_->setInterval(150);
+  connect(changedTimer_, &QTimer::timeout, this, [this]() {
+    recentPages_.unite(changedPages_);
+    renderPages(std::exchange(changedPages_, {}));
+    settledTimer_->start();
+  });
+  // Formulas and diagrams are drawn a little after they are committed.
+  settledTimer_ = new QTimer(this);
+  settledTimer_->setSingleShot(true);
+  settledTimer_->setInterval(2500);
+  connect(settledTimer_, &QTimer::timeout, this,
+          [this]() { renderPages(std::exchange(recentPages_, {})); });
 
   connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this,
           [this]() { applyTheme(); });
@@ -147,7 +167,13 @@ void PageThumbnailPanel::setupUI() {
   thumbnailList_->setItemDelegate(new ThumbnailItemDelegate(thumbnailList_));
 
   connect(thumbnailList_, &QListWidget::itemClicked, this,
-          &PageThumbnailPanel::onItemClicked);
+          [this](QListWidgetItem *item) {
+            onItemClicked(item);
+            // Hand the keyboard back to the page: the list would otherwise
+            // swallow the tool shortcuts (P, E, R...) as type-ahead search.
+            if (pdfViewer_)
+              pdfViewer_->setFocus(Qt::OtherFocusReason);
+          });
   // Arrow keys / Page Up / Page Down move the highlight without a click.
   connect(thumbnailList_, &QListWidget::currentItemChanged, this,
           [this](QListWidgetItem *current, QListWidgetItem *) {
@@ -327,7 +353,24 @@ void PageThumbnailPanel::onPdfLoaded() {
   emit visibilityChanged(true);
 }
 
+void PageThumbnailPanel::markChanged(int pageIndex) {
+  changedPages_.insert(pageIndex);
+  changedTimer_->start();
+}
+
+void PageThumbnailPanel::renderPages(const QSet<int> &pages) {
+  if (!pdfViewer_ || !pdfViewer_->hasPdf())
+    return;
+  for (int page : pages)
+    if (QListWidgetItem *item = thumbnailList_->item(page))
+      item->setIcon(QIcon(renderThumbnail(page)));
+}
+
 void PageThumbnailPanel::onPdfClosed() {
+  changedTimer_->stop();
+  settledTimer_->stop();
+  changedPages_.clear();
+  recentPages_.clear();
   thumbnailTimer_->stop();
   thumbnailList_->clear();
   hide();
@@ -394,9 +437,8 @@ QPixmap PageThumbnailPanel::renderThumbnail(int pageIndex) {
     return QPixmap();
   }
 
-  // Render at a readable DPI and mirror the viewer's dark mode.
-  QImage pageImage =
-      pdfViewer_->document()->renderPage(pageIndex, 72, pdfViewer_->darkMode());
+  // Render at a readable DPI, as the viewer shows the page.
+  QImage pageImage = pdfViewer_->renderAnnotatedPage(pageIndex, 72);
   if (pageImage.isNull()) {
     // Return a placeholder
     QPixmap placeholder(THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT);

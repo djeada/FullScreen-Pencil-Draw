@@ -80,8 +80,7 @@ void TextTool::createTextItem(const QPointF &position) {
   SceneController *controller = renderer_->sceneController();
 
   auto *textItem = new LatexTextItem();
-  textItem->setFont(
-      QFont("Arial", qMax(12, renderer_->currentPen().width() * 3)));
+  textItem->setFont(QFont("Arial", textPointSize()));
   textItem->setTextColor(renderer_->currentPen().color());
   textItem->setPos(position);
 

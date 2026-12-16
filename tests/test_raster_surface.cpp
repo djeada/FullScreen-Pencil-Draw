@@ -4,6 +4,7 @@
  *        undo, serialization and memory behaviour.
  */
 #include "../src/core/item_store.h"
+#include "../src/core/layer.h"
 #include "../src/core/raster_surface.h"
 #include "../src/widgets/brush_stroke_item.h"
 #include "../src/widgets/raster_layer_item.h"
@@ -335,6 +336,35 @@ private slots:
     const QJsonArray tiles = surface.toJson(&ok);
     QVERIFY(ok);
     QCOMPARE(tiles.size(), 1);
+  }
+
+  void mergedPixelLayersBecomeOnePaintableSurface() {
+    QGraphicsScene scene;
+    ItemStore store(&scene);
+    Layer layer("Merged", Layer::Type::Raster);
+    layer.setItemStore(&store);
+    auto *lower = new RasterLayerItem();
+    auto *upper = new RasterLayerItem();
+    fillRect(lower->surface(), QRect(0, 0, 20, 20), Qt::red);
+    fillRect(upper->surface(), QRect(10, 10, 20, 20), Qt::blue);
+    lower->surfaceChanged();
+    upper->surfaceChanged();
+    const ItemId lowerId = store.registerItem(lower);
+    const ItemId upperId = store.registerItem(upper);
+    layer.addItem(lowerId, &store);
+    layer.addItem(upperId, &store);
+
+    auto edits = combineRasterItems(layer, store);
+    QCOMPARE(layer.itemIds(), QList<ItemId>({lowerId}));
+    QVERIFY(store.parkedItem(upperId));
+    QCOMPARE(lower->surface().pixel(QPoint(5, 5)), qRgba(255, 0, 0, 255));
+    QCOMPARE(lower->surface().pixel(QPoint(15, 15)), qRgba(0, 0, 255, 255));
+    QCOMPARE(lower->surface().pixel(QPoint(25, 25)), qRgba(0, 0, 255, 255));
+
+    QCOMPARE(edits.size(), std::size_t(1));
+    edits.front()->undo();
+    QCOMPARE(lower->surface().pixel(QPoint(15, 15)), qRgba(255, 0, 0, 255));
+    QCOMPARE(qAlpha(lower->surface().pixel(QPoint(25, 25))), 0);
   }
 };
 

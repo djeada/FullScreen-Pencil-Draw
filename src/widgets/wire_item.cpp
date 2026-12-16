@@ -7,10 +7,10 @@
 #include "../core/theme_manager.h"
 #include "electronics_elements.h"
 #include <QGraphicsScene>
+#include <QGraphicsSceneMouseEvent>
 #include <QPainterPath>
 #include <QPainterPathStroker>
 #include <QStyleOptionGraphicsItem>
-#include <QTimer>
 #include <QtMath>
 
 // ---------------------------------------------------------------------------
@@ -19,6 +19,7 @@
 
 static constexpr qreal STUB = 20.0; // length of the stub leaving each pin
 static constexpr qreal DOT_R = 2.8; // junction-dot radius
+static constexpr qreal HIT_WIDTH = 8.0;
 
 /// Unit vector for a PinDir.
 static QPointF dirVec(PinDir d) {
@@ -48,23 +49,6 @@ static PinDir sceneDir(const ElectronicsElementItem *elem, int pin) {
 
 static bool isHoriz(PinDir d) {
   return d == PinDir::Left || d == PinDir::Right;
-}
-
-static ElectronicsElementItem *findLiveElement(QGraphicsScene *scene,
-                                               quintptr address) {
-  if (!scene || address == 0) {
-    return nullptr;
-  }
-
-  for (QGraphicsItem *item : scene->items()) {
-    if (reinterpret_cast<quintptr>(item) != address) {
-      continue;
-    }
-
-    return dynamic_cast<ElectronicsElementItem *>(item);
-  }
-
-  return nullptr;
 }
 
 // ---------------------------------------------------------------------------
@@ -109,24 +93,23 @@ void WireItem::detachElement(ElectronicsElementItem *elem) {
 // Interaction
 // ---------------------------------------------------------------------------
 
+void WireItem::mousePressEvent(QGraphicsSceneMouseEvent *event) {
+  QGraphicsPathItem::mousePressEvent(event);
+  if (event->button() != Qt::LeftButton ||
+      (event->modifiers() & Qt::ControlModifier) || !isSelected())
+    return;
+  // A drag that starts on a wire moves the whole subcircuit, so select the
+  // elements for the duration of the press (in time for the canvas to record
+  // their positions for undo). Qt drops them again when the mouse is released
+  // without moving: a plain click selects, and Delete removes, only the wire.
+  for (ElectronicsElementItem *elem : {srcElem_, dstElem_}) {
+    if (elem && (elem->flags() & ItemIsMovable))
+      elem->setSelected(true);
+  }
+}
+
 QVariant WireItem::itemChange(GraphicsItemChange change,
                               const QVariant &value) {
-  if (change == ItemSelectedHasChanged && value.toBool()) {
-    // Defer co-selection to avoid mutating scene selection mid-iteration.
-    QGraphicsScene *ownerScene = scene();
-    if (!ownerScene) {
-      return QGraphicsPathItem::itemChange(change, value);
-    }
-
-    const quintptr srcAddress = reinterpret_cast<quintptr>(srcElem_);
-    const quintptr dstAddress = reinterpret_cast<quintptr>(dstElem_);
-    QTimer::singleShot(0, ownerScene, [ownerScene, srcAddress, dstAddress]() {
-      if (ElectronicsElementItem *src = findLiveElement(ownerScene, srcAddress))
-        src->setSelected(true);
-      if (ElectronicsElementItem *dst = findLiveElement(ownerScene, dstAddress))
-        dst->setSelected(true);
-    });
-  }
   if (change == ItemPositionChange) {
     // The wire must stay at the scene origin – its path is in scene
     // coordinates and is recalculated from pin positions by updatePath().
@@ -137,9 +120,16 @@ QVariant WireItem::itemChange(GraphicsItemChange change,
   return QGraphicsPathItem::itemChange(change, value);
 }
 
+QRectF WireItem::boundingRect() const {
+  // Wider than the pen: the hit area, selection glow and junction dots all
+  // reach further, and would otherwise leave trails when zoomed in.
+  return path().controlPointRect().adjusted(-HIT_WIDTH / 2, -HIT_WIDTH / 2,
+                                            HIT_WIDTH / 2, HIT_WIDTH / 2);
+}
+
 QPainterPath WireItem::shape() const {
   QPainterPathStroker stroker;
-  stroker.setWidth(8.0);
+  stroker.setWidth(HIT_WIDTH);
   return stroker.createStroke(path());
 }
 

@@ -93,6 +93,7 @@ bool AutoSaveManager::performAutoSave() {
   ProjectSerializer::SaveOptions options;
   options.allowRasterFallback = true;
   options.backgroundImage = canvas_->backgroundImageItem();
+  options.pageFixed = canvas_->hasPage();
   ProjectSerializer::SaveStatus status;
   QGraphicsScene *scene = canvas_->scene();
   const QByteArray data = ProjectSerializer::serializeProject(

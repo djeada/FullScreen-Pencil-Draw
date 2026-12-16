@@ -63,6 +63,11 @@ public:
   /// Returns the element's display label.
   QString label() const { return label_; }
 
+  /// Renames the element, e.g. "Server" to "Billing API".
+  void setLabel(const QString &label);
+  /// Whether it carries a name other than its type's.
+  bool isRenamed() const { return label_ != typeName_; }
+
 protected:
   /// Draws the element icon in vector form for crisp scaling.
   void paintIcon(QPainter *painter, const QRectF &rect) const;
@@ -74,6 +79,7 @@ protected:
 
 private:
   QString label_;
+  QString typeName_;
   IconKind iconKind_;
   QColor accentColor_;
 
@@ -99,6 +105,8 @@ private:
 
   void initPaintCache();
   void renderToPixmap(qreal scale = 1.0);
+  /// The whole card in item coordinates.
+  void drawSymbol(QPainter *painter) const;
 };
 
 // ----- Concrete element classes -----

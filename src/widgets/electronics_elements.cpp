@@ -6,17 +6,29 @@
  * gradient) with reference labels placed outside the symbol body.
  */
 #include "electronics_elements.h"
+#include "../core/scene_utils.h"
 #include "../core/theme_manager.h"
 #include "wire_item.h"
 #include <QFont>
+#include <QFontMetricsF>
 #include <QGraphicsScene>
+#include <QPaintEngine>
 #include <QPainterPath>
 #include <QPixmap>
 #include <QPolygonF>
+#include <QStyleOptionGraphicsItem>
 #include <QtMath>
 #include <cmath>
 
 namespace {
+
+/// SVG/PDF export (and pictures): draw shapes, not a cached bitmap.
+bool isVectorTarget(const QPainter *painter) {
+  const QPaintEngine *engine = painter->paintEngine();
+  return engine && (engine->type() == QPaintEngine::SVG ||
+                    engine->type() == QPaintEngine::Pdf ||
+                    engine->type() == QPaintEngine::Picture);
+}
 
 QColor withAlpha(const QColor &color, int alpha) {
   QColor out = color;
@@ -762,8 +774,8 @@ ElectronicsElementItem::ElectronicsElementItem(const QString &label,
                                                IconKind iconKind,
                                                const QColor &accentColor,
                                                QGraphicsItem *parent)
-    : QGraphicsItem(parent), label_(label), iconKind_(iconKind),
-      accentColor_(accentColor) {
+    : QGraphicsItem(parent), label_(label), typeName_(label),
+      iconKind_(iconKind), accentColor_(accentColor) {
   setFlag(QGraphicsItem::ItemIsSelectable, true);
   setFlag(QGraphicsItem::ItemIsMovable, true);
   setFlag(QGraphicsItem::ItemSendsGeometryChanges, true);
@@ -821,6 +833,46 @@ void ElectronicsElementItem::initPaintCache() {
   renderToPixmap();
 }
 
+void ElectronicsElementItem::drawSymbol(QPainter *painter) const {
+  // --- Symbol -----------------------------------------------------------
+  paintIcon(painter, symbolRect_);
+
+  // --- Pin terminal dots ------------------------------------------------
+  painter->setPen(QPen(strokeColor_, 1.0));
+  painter->setBrush(strokeColor_);
+  for (const ElectronicsPin &pin : pins_) {
+    painter->drawEllipse(pin.offset, PIN_RADIUS, PIN_RADIUS);
+  }
+
+  // --- Reference label below symbol ------------------------------------
+  static const QFont labelFont = []() {
+    QFont f("Segoe UI", 8);
+    f.setLetterSpacing(QFont::PercentageSpacing, 102);
+    return f;
+  }();
+  painter->setPen(labelColor_);
+  // A long name gets smaller before it is cut off.
+  QFont fitted = labelFont;
+  while (fitted.pointSizeF() > 6.0 &&
+         QFontMetricsF(fitted).horizontalAdvance(label_) > labelRect_.width())
+    fitted.setPointSizeF(fitted.pointSizeF() - 0.5);
+  painter->setFont(fitted);
+  painter->save();
+  unmirror(*painter, cachedMirror_, labelRect_.center());
+  painter->drawText(labelRect_, Qt::AlignHCenter | Qt::AlignTop,
+                    QFontMetricsF(fitted).elidedText(label_, Qt::ElideRight,
+                                                     labelRect_.width()));
+  painter->restore();
+}
+
+void ElectronicsElementItem::setLabel(const QString &label) {
+  if (label == label_)
+    return;
+  label_ = label;
+  cachedPixmapScale_ = 0.0; // stale: re-render on the next raster paint
+  update();
+}
+
 void ElectronicsElementItem::renderToPixmap(qreal scale) {
   cachedPixmapScale_ = scale;
   const qreal m = PIN_RADIUS + 1.0;
@@ -836,57 +888,51 @@ void ElectronicsElementItem::renderToPixmap(qreal scale) {
   p.setRenderHint(QPainter::Antialiasing, true);
   p.setRenderHint(QPainter::TextAntialiasing, true);
   p.translate(m, m);
-
-  // --- Symbol -----------------------------------------------------------
-  paintIcon(&p, symbolRect_);
-
-  // --- Pin terminal dots ------------------------------------------------
-  p.setPen(QPen(strokeColor_, 1.0));
-  p.setBrush(strokeColor_);
-  for (const ElectronicsPin &pin : pins_) {
-    p.drawEllipse(pin.offset, PIN_RADIUS, PIN_RADIUS);
-  }
-
-  // --- Reference label below symbol ------------------------------------
-  static const QFont labelFont = []() {
-    QFont f("Segoe UI", 8);
-    f.setLetterSpacing(QFont::PercentageSpacing, 102);
-    return f;
-  }();
-  p.setPen(labelColor_);
-  p.setFont(labelFont);
-  p.drawText(labelRect_, Qt::AlignHCenter | Qt::AlignTop, label_);
-
+  drawSymbol(&p);
   p.end();
   cachedPixmap_ = pm;
 }
 
 void ElectronicsElementItem::paint(QPainter *painter,
-                                   const QStyleOptionGraphicsItem * /*option*/,
+                                   const QStyleOptionGraphicsItem *option,
                                    QWidget * /*widget*/) {
   // Detect background (or theme) change.
   const bool dark = schematicOnDarkBackground(this);
-  bool themeChanged = false;
   if (dark != cachedDark_) {
     cachedDark_ = dark;
     strokeColor_ = dark ? Qt::white : Qt::black;
     labelColor_ = dark ? Qt::white : Qt::black;
-    themeChanged = true;
+    cachedPixmapScale_ = 0.0; // stale: re-render on the next raster paint
   }
 
-  const QTransform &wt = painter->worldTransform();
-  const qreal sx = std::hypot(wt.m11(), wt.m21());
-  const qreal sy = std::hypot(wt.m12(), wt.m22());
-  const qreal effectiveScale = qBound(0.25, qMax(sx, sy), 8.0);
-  if (themeChanged || std::abs(effectiveScale - cachedPixmapScale_) >
-                          cachedPixmapScale_ * 0.15) {
-    const_cast<ElectronicsElementItem *>(this)->renderToPixmap(effectiveScale);
+  if (const int mirror = mirrorOf(*painter); mirror != cachedMirror_) {
+    cachedMirror_ = mirror;
+    cachedPixmapScale_ = 0.0;
   }
 
   const qreal m = PIN_RADIUS + 1.0;
-  painter->drawPixmap(QPointF(-m, -m), cachedPixmap_);
+  if (isVectorTarget(painter)) {
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, true);
+    drawSymbol(painter);
+    painter->restore();
+  } else {
+    const QTransform &wt = painter->worldTransform();
+    const qreal sx = std::hypot(wt.m11(), wt.m21());
+    const qreal sy = std::hypot(wt.m12(), wt.m22());
+    // Never below 1: Qt does not scale painting into a pixmap whose device
+    // pixel ratio is under 1, which cropped symbols when zoomed out.
+    const qreal effectiveScale = qBound(1.0, qMax(sx, sy), 8.0);
+    if (std::abs(effectiveScale - cachedPixmapScale_) >
+        cachedPixmapScale_ * 0.15) {
+      renderToPixmap(effectiveScale);
+    }
+    painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
+    painter->drawPixmap(QPointF(-m, -m), cachedPixmap_);
+  }
 
-  if (isSelected()) {
+  // The option, not isSelected(): exports ask for no selection outlines.
+  if (option && (option->state & QStyle::State_Selected)) {
     painter->setRenderHint(QPainter::Antialiasing, true);
     QPen selectPen(selectColor_, 1.4, Qt::DashLine);
     selectPen.setDashPattern({4.0, 2.0});

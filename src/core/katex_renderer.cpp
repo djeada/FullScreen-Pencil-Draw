@@ -106,6 +106,9 @@ void KatexRenderer::initializeWebEngine() {
   // opacity needs a compositor), so it flashed in the top-left corner.
   webView_->setAttribute(Qt::WA_DontShowOnScreen);
   webView_->setAttribute(Qt::WA_TranslucentBackground);
+  // A helper nobody can see must not keep the application running after the
+  // last real window has closed.
+  webView_->setAttribute(Qt::WA_QuitOnClose, false);
   webView_->setStyleSheet("background: transparent;");
   // Generous fixed viewport; results are grabbed as a sub-rect, so the view
   // only has to grow (never shrink) for unusually large formulas.

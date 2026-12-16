@@ -13,7 +13,7 @@ A vector and raster graphics editor built with C++ and Qt6. This application pro
 - **Object Eraser** (`E`): Deletes whole objects it touches (shapes, paths, text, images, groups). Only visible, unlocked objects whose real outline or visible pixels are hit are removed; a drag is one undo step and undo puts objects back in their layer and stacking position
 - **Pixel Eraser** (`Shift+E`): Erases pixels from raster content on the active layer (raster layers, images, brush strokes) without deleting the object or touching vector objects. Adjustable strength and hardness (Tools menu), clipped to an active colour selection, one undo step per drag. See [docs/ERASERS.md](docs/ERASERS.md)
 - **Text Tool**: Add text annotations with LaTeX math support (`$...$` syntax)
-- **Fill Tool**: Fill closed shapes with current color
+- **Fill Tool**: recolour shapes, strokes and text, or fill a colour area of a picture or paint layer
 - **Color Select Tool**: Select pixels by sampled color with tolerance
 - **Line Tool**: Draw straight lines
 - **Arrow Tool**: Draw arrows for diagrams and annotations
@@ -63,6 +63,23 @@ A vector and raster graphics editor built with C++ and Qt6. This application pro
 - **Dark Mode**: Toggle color inversion for viewing in low-light environments
 - **Export Annotated PDF**: Export the annotated document to a new PDF file
 
+### Photos and Screenshots
+- **Open a picture** (File → Open, drag it in, or pass it on the command line): it becomes the page at its own resolution, locked on its own layer, with a layer to draw on above it. Exports have exactly the page's size
+- **Overlay**: File → Insert Image (`Ctrl+Shift+I`), drag-and-drop or paste adds a picture on top, sized to fit, ready to move and resize
+- **Areas** (`X` for a box, `Shift+X` freehand): drag inside to move that part, or cut out, copy, duplicate, erase, crop, pixelate or blur it from the bar beside it. `Enter` crops, `Esc` drops the area
+- **Retouch**: the Fill tool fills the colour area you click (into the active paint layer, if there is one); filters apply to the opened picture when nothing is selected
+- **Turn and mirror**: with nothing selected, Flip and Rotate Selected Items act on the whole picture
+- **Share**: `Ctrl+Shift+C` copies the whole drawing (or the area) as a picture for other applications
+
+### Diagrams
+- **Arrows** started or ended on a shape or library symbol attach to it and follow it when it is moved, resized, rotated or aligned. An end dropped near the edge stays where you put it; one dropped well inside runs from the edge facing the other end. Hold `Ctrl` to place an end freely
+- **Arrow ends**: select one line or arrow and drag either end to another place or shape
+- **Labels**: double-click a rectangle, ellipse, diamond, line or arrow to write on it. The label wraps to the shape's width and stays with it
+- **Line up and space out**: Edit → Align Items aligns edges or centres and makes the gaps equal
+- **Several objects** share one box, resized and rotated as a whole; resizing shapes keeps their outline width
+- **Names**: double-click a library symbol to rename it
+- **Fill colour and text size** are chosen in the tool panel and apply to the selection
+
 ### Navigation & Selection
 - **Selection Tool**: Select, move, and transform items with rubber-band selection
 - **Resize Handles**: 8 resize handles (corners and edges) for scaling selected items
@@ -100,9 +117,9 @@ A vector and raster graphics editor built with C++ and Qt6. This application pro
 
 ### File Operations
 - **New Canvas**: One dialog for size and background colour; remembers your last choice
-- **Open Image**: Import PNG, JPG, BMP, GIF as background layer
+- **Open**: projects, SVG and pictures (PNG, JPEG, BMP, GIF, ...); a picture starts a new document at its size
 - **Open PDF**: Load PDF documents for annotation (requires Qt PDF module)
-- **Drag-and-Drop Upload**: Drag images directly from file system with dimension specification dialog
+- **Insert Image** (`Ctrl+Shift+I`, or drag files onto the canvas): adds a picture to the current drawing
 - **Save / Save As** (`Ctrl+S` / `Ctrl+Shift+S`): Writes the editable native project (`.fspd`): layers, vector objects, text and raster pixels. Saves are atomic and verified: a failed save leaves the previous file untouched and the document marked as modified. See [docs/FILE_FORMAT.md](docs/FILE_FORMAT.md)
 - **Export** (File → Export): SVG and PDF keep vector geometry and embed raster content; PNG, JPEG, WebP, TIFF and BMP are flattened composites. Exports never mark the document as saved. See [docs/EXPORT.md](docs/EXPORT.md) for what each format keeps
 - **Crash Recovery**: Auto-save keeps an editable project snapshot per document; after a crash you can recover, discard or decide later, and the original file is never overwritten without you saving (Tools → Auto-Save Interval sets how often, 1-60 minutes; default 5)
@@ -135,6 +152,7 @@ A vector and raster graphics editor built with C++ and Qt6. This application pro
 | | `D` | Diamond tool |
 | | `C` | Circle tool |
 | | `S` | Selection tool |
+| | `X` / `Shift+X` | Select an area (box / freehand) |
 | | `H` | Pan/Hand tool |
 | **View** | `G` | Toggle grid |
 | | `B` | Toggle filled shapes |
@@ -150,9 +168,11 @@ A vector and raster graphics editor built with C++ and Qt6. This application pro
 | **File** | `Ctrl+S` | Save project |
 | | `Ctrl+Shift+S` | Save project as |
 | | `Ctrl+E` | Export (image, SVG, PDF) |
+| | `Ctrl+Shift+I` | Insert an image |
 | **Edit** | `Ctrl+Z` | Undo |
 | | `Ctrl+Y` | Redo |
 | | `Ctrl+C` | Copy |
+| | `Ctrl+Shift+C` | Copy the drawing or area as a picture |
 | | `Ctrl+X` | Cut |
 | | `Ctrl+V` | Paste |
 | | `Ctrl+D` | Duplicate |
@@ -218,9 +238,9 @@ If you make a mistake, use the Undo button or Ctrl+Z to revert the last action. 
 
 Use Ctrl+S to save an editable project (`.fspd`); the first save asks where. To share a picture, use File → Export and choose SVG, PDF, PNG, JPEG, WebP, TIFF or BMP.
 
-6. **Import Images via Drag-and-Drop**
+6. **Import Images**
 
-Drag an image file (PNG, JPG, JPEG, BMP, or GIF) from your file system and drop it anywhere on the canvas. A dialog will appear allowing you to specify the desired dimensions. Adjust the width and height (aspect ratio is maintained by default), then click OK to add the image to your canvas at the drop location. The imported image can be selected, moved, resized, and edited like any other canvas item.
+Drag an image file from your file system onto the canvas, or use File → Insert Image. It is scaled to fit if it is larger than the page (its pixels are kept) and arrives selected, so it can be moved and resized at once. Onto an empty canvas, it becomes the page.
 
 ## Building the Application
 

@@ -10,6 +10,37 @@
 #include "../widgets/transform_handle_item.h"
 #include <QGraphicsItemGroup>
 #include <QGraphicsPixmapItem>
+#include <QGraphicsView>
+#include <QtMath>
+
+namespace {
+// Smallest eraser that is still comfortable to aim, in screen pixels.
+constexpr qreal kMinimumEraserPixels = 10.0;
+
+// What is actually painted: the inside of an unfilled shape is empty, so
+// touching it must not erase the shape.
+QPainterPath drawnArea(const QGraphicsItem *item) {
+  const auto *shape = dynamic_cast<const QAbstractGraphicsShapeItem *>(item);
+  if (!shape || shape->brush().style() != Qt::NoBrush)
+    return item->shape();
+  QPainterPath geometry;
+  if (auto *rect = dynamic_cast<const QGraphicsRectItem *>(item)) {
+    geometry.addRect(rect->rect());
+  } else if (auto *ellipse = dynamic_cast<const QGraphicsEllipseItem *>(item)) {
+    geometry.addEllipse(ellipse->rect());
+  } else if (auto *polygon = dynamic_cast<const QGraphicsPolygonItem *>(item)) {
+    geometry.addPolygon(polygon->polygon());
+    geometry.closeSubpath();
+  } else if (auto *path = dynamic_cast<const QGraphicsPathItem *>(item)) {
+    geometry = path->path();
+  } else {
+    return item->shape();
+  }
+  QPainterPathStroker stroker;
+  stroker.setWidth(qMax<qreal>(1.0, shape->pen().widthF()));
+  return stroker.createStroke(geometry);
+}
+} // namespace
 
 EraserTool::EraserTool(SceneRenderer *renderer)
     : Tool(renderer), eraserPreview_(nullptr) {}
@@ -20,9 +51,10 @@ EraserTool::~EraserTool() {
 
 void EraserTool::activate() {
   if (!eraserPreview_) {
-    int size = renderer_->eraserPen().width();
+    QPen outline(Qt::gray);
+    outline.setCosmetic(true); // one screen pixel at any zoom
     eraserPreview_ = renderer_->scene()->addEllipse(
-        0, 0, size, size, QPen(Qt::gray), QBrush(Qt::NoBrush));
+        0, 0, diameter(), diameter(), outline, QBrush(Qt::NoBrush));
     eraserPreview_->setZValue(1e9); // above all layer content
     // Do NOT register with ItemStore - this is a UI helper, not user content.
     // Registering would cause it to be deleted by SceneController::clearAll()
@@ -32,6 +64,7 @@ void EraserTool::activate() {
 }
 
 void EraserTool::deactivate() {
+  sweeping_ = false;
   renderer_->endActionGroup(); // switching tools mid-drag closes the step
   if (eraserPreview_) {
     eraserPreview_->hide();
@@ -45,36 +78,76 @@ void EraserTool::mousePressEvent(QMouseEvent *event, const QPointF &scenePos) {
     // Everything one drag erases becomes a single undo step (instead of one
     // entry per item flooding the history).
     renderer_->beginActionGroup();
-    eraseAt(scenePos);
+    sweeping_ = false;
+    sweepTo(scenePos);
   }
 }
 
 void EraserTool::mouseMoveEvent(QMouseEvent *event, const QPointF &scenePos) {
   updatePreview(scenePos);
   if (event->buttons() & Qt::LeftButton) {
-    eraseAt(scenePos);
+    sweepTo(scenePos);
   }
 }
 
 void EraserTool::mouseReleaseEvent(QMouseEvent *event,
-                                   const QPointF & /*scenePos*/) {
-  if (!event || event->button() == Qt::LeftButton)
+                                   const QPointF &scenePos) {
+  if (!event || event->button() == Qt::LeftButton) {
+    if (sweeping_)
+      sweepTo(scenePos);
+    sweeping_ = false;
     renderer_->endActionGroup();
+  }
 }
 
-void EraserTool::eraseAt(const QPointF &point) {
-  qreal size = renderer_->eraserPen().width();
-  QRectF eraseRect(point.x() - size / 2, point.y() - size / 2, size, size);
-  QPainterPath erasePath;
-  erasePath.addEllipse(eraseRect);
+qreal EraserTool::diameter() const {
+  qreal scale = 1.0;
+  const QList<QGraphicsView *> views = renderer_->scene()->views();
+  if (!views.isEmpty()) {
+    // Not m11() alone: that is zero when the view is turned by 90 degrees.
+    const QTransform transform = views.first()->transform();
+    scale = qMax(0.001, std::hypot(transform.m11(), transform.m12()));
+  }
+  return qMax<qreal>(kMinimumEraserPixels, renderer_->eraserPen().width()) /
+         scale;
+}
 
+void EraserTool::sweepTo(const QPointF &point) {
+  const QPointF from = sweeping_ ? lastPoint_ : point;
+  lastPoint_ = point;
+  sweeping_ = true;
+
+  // A quick drag jumps much further than the eraser is wide, so cover the
+  // whole way here. Short pieces keep the pixel tests accurate.
+  const qreal size = diameter();
+  const int pieces = qMax(1, qCeil(QLineF(from, point).length() / (4 * size)));
+  for (int i = 0; i < pieces; ++i) {
+    const QPointF a = from + (point - from) * (qreal(i) / pieces);
+    const QPointF b = from + (point - from) * (qreal(i + 1) / pieces);
+    QPainterPath area;
+    if (QLineF(a, b).length() < 0.01) {
+      area.addEllipse(b, size / 2, size / 2);
+    } else {
+      QPainterPath line(a);
+      line.lineTo(b);
+      QPainterPathStroker stroker;
+      stroker.setWidth(size);
+      stroker.setCapStyle(Qt::RoundCap);
+      area = stroker.createStroke(line);
+      area.setFillRule(Qt::WindingFill);
+    }
+    eraseArea(area);
+  }
+}
+
+void EraserTool::eraseArea(const QPainterPath &erasePath) {
   QGraphicsScene *scene = renderer_->scene();
   SceneController *controller = renderer_->sceneController();
   QList<QGraphicsItem *> itemsToRemove;
 
   QGraphicsItem *background = renderer_->backgroundImageItem();
   for (QGraphicsItem *item :
-       scene->items(eraseRect, Qt::IntersectsItemBoundingRect)) {
+       scene->items(erasePath.boundingRect(), Qt::IntersectsItemBoundingRect)) {
     // A group's own shape is its whole bounding box: test its children's
     // real shapes instead (they are in this list too).
     if (item->type() == QGraphicsItemGroup::Type)
@@ -100,9 +173,9 @@ void EraserTool::eraseAt(const QPointF &point) {
       hit = erasePath.intersects(item->sceneBoundingRect()) &&
             PixelEditAction::hitsOpaquePixels(item, erasePath);
     } else {
-      // Test the actual (stroked) shape, not the bounding box: touching the
-      // empty inside of a diagonal line's box must not erase it.
-      hit = erasePath.intersects(item->sceneTransform().map(item->shape()));
+      // Test what is drawn, not the bounding box: touching the empty inside
+      // of a diagonal line's box or of an outline must not erase it.
+      hit = erasePath.intersects(item->sceneTransform().map(drawnArea(item)));
     }
     if (hit)
       itemsToRemove.append(target);
@@ -126,10 +199,8 @@ void EraserTool::updatePreview(const QPointF &pos) {
   if (!eraserPreview_)
     return;
 
-  qreal radius = renderer_->eraserPen().width() / 2.0;
-  eraserPreview_->setRect(pos.x() - radius, pos.y() - radius,
-                          renderer_->eraserPen().width(),
-                          renderer_->eraserPen().width());
+  const qreal size = diameter();
+  eraserPreview_->setRect(pos.x() - size / 2, pos.y() - size / 2, size, size);
   if (!eraserPreview_->isVisible()) {
     eraserPreview_->show();
   }

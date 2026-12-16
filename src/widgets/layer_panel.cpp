@@ -4,6 +4,7 @@
  */
 #include "layer_panel.h"
 #include "../core/action.h"
+#include "../core/app_constants.h"
 #include "../core/item_store.h"
 #include "../core/layer.h"
 #include "../core/scene_controller.h"
@@ -13,12 +14,14 @@
 #include "brush_stroke_item.h"
 #include "canvas.h"
 #include "electronics_elements.h"
+#include "item_painting.h"
 #include "latex_text_item.h"
 #include "mermaid_text_item.h"
 #include "raster_layer_item.h"
 #include "text_on_path_item.h"
 #include "wire_item.h"
 #include <QDropEvent>
+#include <QFormLayout>
 #include <QGraphicsEllipseItem>
 #include <QGraphicsItemGroup>
 #include <QGraphicsLineItem>
@@ -27,19 +30,24 @@
 #include <QGraphicsPolygonItem>
 #include <QGraphicsRectItem>
 #include <QGraphicsTextItem>
-#include <QGroupBox>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHash>
 #include <QHeaderView>
 #include <QIcon>
+#include <QImage>
 #include <QInputDialog>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPointer>
 #include <QScrollArea>
+#include <QScrollBar>
+#include <QShortcut>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <cmath>
 
 static void applyLayerButtonIcon(QPushButton *button, const QString &iconPath,
                                  const QString &fallbackText) {
@@ -78,101 +86,154 @@ static QIcon tintedLayerIcon(const QString &iconPath, const QColor &color) {
 // LayerTreeWidget implementation
 LayerTreeWidget::LayerTreeWidget(QWidget *parent) : QTreeWidget(parent) {}
 
+void LayerTreeWidget::drawBranches(QPainter *painter, const QRect &rect,
+                                   const QModelIndex &) const {
+  // The indent beside an object stays plain: the style would otherwise paint
+  // a detached block of the selection colour there.
+  painter->fillRect(rect, palette().color(QPalette::Base));
+}
+
+namespace {
+constexpr int kObjectNumberKey = 0x4c594e; // "LYN"
+constexpr int kMaxThumbnails = 300;        // keep large drawings responsive
+const QSize kThumbnailSize(28, 20);
+
+// Shapes are drawn as outlines with a fixed pen width: scaled down with their
+// own pens they would be too thin to see. Everything else paints itself.
+void paintThumbnail(QPainter &painter, QGraphicsItem *item,
+                    const QTransform &view, qreal penWidth) {
+  if (dynamic_cast<QGraphicsItemGroup *>(item)) {
+    for (QGraphicsItem *child : item->childItems())
+      paintThumbnail(painter, child, view, penWidth);
+    return;
+  }
+  QPainterPath outline;
+  QPen pen;
+  QBrush brush(Qt::NoBrush);
+  if (auto *line = dynamic_cast<QGraphicsLineItem *>(item)) {
+    outline.moveTo(line->line().p1());
+    outline.lineTo(line->line().p2());
+    pen = line->pen();
+  } else if (auto *shape = dynamic_cast<QAbstractGraphicsShapeItem *>(item)) {
+    if (auto *rect = dynamic_cast<QGraphicsRectItem *>(item))
+      outline.addRect(rect->rect());
+    else if (auto *ellipse = dynamic_cast<QGraphicsEllipseItem *>(item))
+      outline.addEllipse(ellipse->rect());
+    else if (auto *path = dynamic_cast<QGraphicsPathItem *>(item))
+      outline = path->path();
+    else if (auto *polygon = dynamic_cast<QGraphicsPolygonItem *>(item)) {
+      outline.addPolygon(polygon->polygon());
+      outline.closeSubpath();
+    }
+    pen = shape->pen();
+    brush = shape->brush();
+  }
+  if (outline.isEmpty()) {
+    paintItemTree(&painter, item, view, false);
+    return;
+  }
+  QColor color = pen.style() == Qt::NoPen ? brush.color() : pen.color();
+  color.setAlpha(qMax(color.alpha(), 160));
+  painter.save();
+  painter.setPen(QPen(color, penWidth));
+  painter.setBrush(brush);
+  painter.drawPath((item->sceneTransform() * view).map(outline));
+  painter.restore();
+}
+} // namespace
+
 void LayerTreeWidget::dropEvent(QDropEvent *event) {
   if (!layerManager_) {
     QTreeWidget::dropEvent(event);
     return;
   }
 
-  // Get dragged item before Qt processes the drop
-  QList<QTreeWidgetItem *> draggedItems = selectedItems();
-  if (draggedItems.isEmpty()) {
-    QTreeWidget::dropEvent(event);
+  const DropIndicatorPosition position = dropIndicatorPosition();
+  QTreeWidgetItem *target = itemAt(event->position().toPoint());
+  QTreeWidgetItem *source = currentItem();
+  // Report "nothing moved" to Qt: the tree is rebuilt from the layer manager,
+  // and after a MoveAction startDrag() would delete the selected rows.
+  event->setDropAction(Qt::IgnoreAction);
+  event->accept();
+  QDragLeaveEvent leave;
+  QTreeWidget::dragLeaveEvent(&leave); // clears the drop indicator
+  if (event->source() != this || !source)
     return;
+
+  if (source->data(0, LayerPanel::IsLayerRole).toBool())
+    dropLayer(source, target, position);
+  else if (target)
+    dropItems(target, position);
+}
+
+void LayerTreeWidget::dropLayer(QTreeWidgetItem *source,
+                                QTreeWidgetItem *target,
+                                DropIndicatorPosition position) {
+  const int count = topLevelItemCount();
+  const int from = indexOfTopLevelItem(source);
+  // Insertion point among the top-level rows (0 = above the top layer).
+  int at = count;
+  if (target) {
+    QTreeWidgetItem *layerRow = target->parent() ? target->parent() : target;
+    const int row = indexOfTopLevelItem(layerRow);
+    if (target == layerRow && position == AboveItem)
+      at = row;
+    else if (target == layerRow && position == BelowItem)
+      at = row + 1;
+    else // onto a layer or one of its objects: take that layer's place
+      at = row > from ? row + 1 : row;
   }
-
-  QTreeWidgetItem *draggedItem = draggedItems.first();
-
-  // Only allow reordering child items (not layers)
-  bool isLayer = draggedItem->data(0, LayerPanel::IsLayerRole).toBool();
-  if (isLayer) {
-    event->ignore();
+  if (at > from)
+    --at;
+  if (from < 0 || at == from)
     return;
-  }
+  // The tree lists the top of the stack first.
+  emit layerDropped(QUuid(source->data(0, LayerPanel::LayerIdRole).toString()),
+                    count - 1 - at);
+}
 
-  // Get the item being dragged
-  ItemId itemId = ItemId::fromString(
-      draggedItem->data(0, LayerPanel::ItemIdRole).toString());
-  QUuid layerId(draggedItem->data(0, LayerPanel::LayerIdRole).toString());
-  int oldItemIndex = draggedItem->data(0, LayerPanel::ItemIndexRole).toInt();
-
-  // Find drop target
-  QTreeWidgetItem *dropTarget = itemAt(event->position().toPoint());
-  if (!dropTarget) {
-    event->ignore();
-    return;
-  }
-
-  // Determine parent (must be same layer)
-  QTreeWidgetItem *targetParent = dropTarget->parent();
-  bool droppingOnLayer = dropTarget->data(0, LayerPanel::IsLayerRole).toBool();
-
-  if (droppingOnLayer) {
-    targetParent = dropTarget;
-  }
-
-  if (!targetParent) {
-    event->ignore();
-    return;
-  }
-
-  // Verify same layer
-  QUuid targetLayerId(
-      targetParent->data(0, LayerPanel::LayerIdRole).toString());
-  if (targetLayerId != layerId) {
-    event->ignore();
-    return;
-  }
-
-  // Calculate new index from drop position
-  // Tree shows items in reverse z-order (highest first), so we need to convert
-  DropIndicatorPosition dropPos = dropIndicatorPosition();
-  int visualIndex = 0;
-  if (droppingOnLayer) {
-    // Dropping on the layer itself means top of list = highest z
-    visualIndex = 0;
-  } else {
-    visualIndex = targetParent->indexOfChild(dropTarget);
-    if (dropPos == QAbstractItemView::BelowItem) {
-      visualIndex += 1;
+void LayerTreeWidget::dropItems(QTreeWidgetItem *target,
+                                DropIndicatorPosition position) {
+  // Selected objects, bottom of the stack first.
+  QList<ItemId> ids;
+  for (int i = topLevelItemCount() - 1; i >= 0; --i) {
+    QTreeWidgetItem *layerRow = topLevelItem(i);
+    for (int j = layerRow->childCount() - 1; j >= 0; --j) {
+      if (layerRow->child(j)->isSelected())
+        ids.append(ItemId::fromString(
+            layerRow->child(j)->data(0, LayerPanel::ItemIdRole).toString()));
     }
   }
-
-  // Convert visual index (0 = top = highest z) to layer index
-  Layer *layer = layerManager_->layer(layerId);
-  if (!layer) {
-    event->ignore();
+  if (ids.isEmpty())
     return;
-  }
-  int totalItems = layer->itemCount();
-  // visualIndex is an insertion point in the list that still contains the
-  // dragged row; once that row is taken out, points below it shift up.
-  const int oldVisualIndex = totalItems - 1 - oldItemIndex;
-  if (visualIndex > oldVisualIndex)
-    visualIndex -= 1;
-  int newItemIndex = totalItems - 1 - visualIndex;
-  if (newItemIndex < 0)
-    newItemIndex = 0;
-  if (newItemIndex >= totalItems)
-    newItemIndex = totalItems - 1;
 
-  if (newItemIndex != oldItemIndex && itemId.isValid()) {
-    layerManager_->reorderItem(itemId, newItemIndex);
+  QUuid layerId(target->data(0, LayerPanel::LayerIdRole).toString());
+  Layer *layer = layerManager_->layer(layerId);
+  int index = 0;
+  if (target->data(0, LayerPanel::IsLayerRole).toBool()) {
+    const int row = indexOfTopLevelItem(target);
+    if (position == AboveItem && row > 0) {
+      // The gap above a layer header is the bottom of the layer above it.
+      layerId = QUuid(
+          topLevelItem(row - 1)->data(0, LayerPanel::LayerIdRole).toString());
+      layer = layerManager_->layer(layerId);
+    } else {
+      index = layer ? layer->itemCount() : 0;
+    }
+  } else {
+    index = target->data(0, LayerPanel::ItemIndexRole).toInt();
+    if (position != BelowItem)
+      ++index; // above the target row = higher in the stack
   }
-
-  // Don't let Qt handle the default move — we rebuild the tree via refresh
-  event->accept();
-  emit itemReordered();
+  if (!layer)
+    return;
+  int shift = 0;
+  for (const ItemId &id : ids) {
+    const int at = layer->indexOfItem(id);
+    if (at >= 0 && at < index)
+      ++shift;
+  }
+  emit itemsDropped(ids, layerId, index - shift);
 }
 
 LayerPanel::LayerPanel(LayerManager *manager, QWidget *parent)
@@ -181,9 +242,10 @@ LayerPanel::LayerPanel(LayerManager *manager, QWidget *parent)
   setupUI();
   refreshLayerList();
 
-  // Connect tree widget reorder signal
-  connect(layerTree_, &LayerTreeWidget::itemReordered, this,
-          &LayerPanel::refreshLayerList);
+  connect(layerTree_, &LayerTreeWidget::itemsDropped, this,
+          &LayerPanel::onItemsDropped);
+  connect(layerTree_, &LayerTreeWidget::layerDropped, this,
+          &LayerPanel::onLayerDropped);
 
   // Connect layer manager signals
   if (layerManager_) {
@@ -197,6 +259,9 @@ LayerPanel::LayerPanel(LayerManager *manager, QWidget *parent)
             &LayerPanel::refreshLayerList);
     connect(layerManager_, &LayerManager::itemOrderChanged, this,
             &LayerPanel::refreshLayerList);
+    // Items added, removed or regrouped, including by undo/redo.
+    connect(layerManager_, &LayerManager::layerContentsChanged, this,
+            &LayerPanel::refreshLayerList);
   }
 
   connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this,
@@ -206,54 +271,61 @@ LayerPanel::LayerPanel(LayerManager *manager, QWidget *parent)
 LayerPanel::~LayerPanel() = default;
 
 void LayerPanel::setCanvas(Canvas *canvas) {
-  if (canvas_ && canvas_->scene()) {
-    disconnect(canvas_->scene(), nullptr, this, nullptr);
-  }
-  if (canvas_ && canvas_->sceneController()) {
-    disconnect(canvas_->sceneController(), nullptr, this, nullptr);
+  if (canvas_) {
+    disconnect(canvas_, nullptr, this, nullptr);
+    if (canvas_->scene())
+      disconnect(canvas_->scene(), nullptr, this, nullptr);
   }
 
   canvas_ = canvas;
-  if (canvas_ && canvas_->scene()) {
+  if (!canvas_)
+    return;
+  if (canvas_->scene()) {
     connect(canvas_->scene(), &QGraphicsScene::selectionChanged, this,
             &LayerPanel::onCanvasSelectionChanged);
   }
-  // Refresh tree when items are actually added/removed (not on every canvas
-  // modification, which fires too often and destroys tree state mid-click).
-  if (canvas_ && canvas_->sceneController()) {
-    connect(canvas_->sceneController(), &SceneController::itemAdded, this,
-            &LayerPanel::refreshLayerList);
-    connect(canvas_->sceneController(), &SceneController::itemRemoved, this,
-            &LayerPanel::refreshLayerList);
-    connect(canvas_->sceneController(), &SceneController::itemRestored, this,
-            &LayerPanel::refreshLayerList);
-  }
+  // Text rows show their contents: update them after edits, without
+  // rebuilding the tree (which would disturb a click or drag in progress).
+  connect(canvas_, &Canvas::canvasModified, this, [this]() {
+    if (labelRefreshPending_)
+      return;
+    labelRefreshPending_ = true;
+    QTimer::singleShot(0, this, &LayerPanel::refreshItemLabels);
+  });
 }
 
-void LayerPanel::setItemStore(ItemStore *store) {
-  // Disconnect from the previous store if any
-  if (itemStore_) {
-    disconnect(itemStore_, nullptr, this, nullptr);
+void LayerPanel::setItemStore(ItemStore *store) { itemStore_ = store; }
+
+void LayerPanel::refreshItemLabels() {
+  labelRefreshPending_ = false;
+  if (!itemStore_)
+    return;
+  const bool wasBlocked = layerTree_->blockSignals(true);
+  for (int i = 0; i < layerTree_->topLevelItemCount(); ++i) {
+    QTreeWidgetItem *layerItem = layerTree_->topLevelItem(i);
+    for (int j = 0; j < layerItem->childCount(); ++j) {
+      QTreeWidgetItem *child = layerItem->child(j);
+      const ItemId id =
+          ItemId::fromString(child->data(0, ItemIdRole).toString());
+      if (itemStore_->item(id)) {
+        child->setText(0, itemDescription(id));
+        child->setIcon(0, itemThumbnail(id));
+      }
+    }
   }
-  itemStore_ = store;
-  if (store) {
-    // Refresh the layer tree when items are restored or deleted directly
-    // through ItemStore (e.g. during undo/redo which bypasses SceneController).
-    // Use QTimer::singleShot to defer until all action callbacks complete.
-    connect(store, &ItemStore::itemRestored, this, [this]() {
-      QTimer::singleShot(0, this, &LayerPanel::refreshLayerList);
-    });
-    connect(store, &ItemStore::itemAboutToBeDeleted, this, [this]() {
-      QTimer::singleShot(0, this, &LayerPanel::refreshLayerList);
-    });
-  }
+  layerTree_->blockSignals(wasBlocked);
+}
+
+void LayerPanel::showStatus(const QString &message) {
+  if (canvas_)
+    emit canvas_->statusMessage(message);
 }
 
 void LayerPanel::setupUI() {
   QWidget *container = new QWidget(this);
   QVBoxLayout *mainLayout = new QVBoxLayout(container);
-  mainLayout->setContentsMargins(10, 10, 10, 10);
-  mainLayout->setSpacing(10);
+  mainLayout->setContentsMargins(8, 8, 8, 8);
+  mainLayout->setSpacing(8);
 
   // Layer tree
   layerTree_ = new LayerTreeWidget(container);
@@ -268,6 +340,7 @@ void LayerPanel::setupUI() {
   layerTree_->setDropIndicatorShown(true);
   layerTree_->setExpandsOnDoubleClick(false);
   layerTree_->setIndentation(16);
+  layerTree_->setIconSize(kThumbnailSize);
   // The tree is what grows with the dock (it used to be capped while an
   // empty stretch below the controls took the space, so tall docks still
   // showed only a few rows); a minimum keeps several rows visible.
@@ -277,12 +350,24 @@ void LayerPanel::setupUI() {
           &LayerPanel::onTreeSelectionChanged);
   connect(layerTree_, &QWidget::customContextMenuRequested, this,
           &LayerPanel::onLayerTreeContextMenuRequested);
+  connect(layerTree_, &QTreeWidget::itemDoubleClicked, this,
+          [this](QTreeWidgetItem *row) {
+            if (!row || !row->data(0, IsLayerRole).toBool())
+              return;
+            layerManager_->setActiveLayer(
+                QUuid(row->data(0, LayerIdRole).toString()));
+            onRenameLayer();
+          });
+  auto *renameShortcut = new QShortcut(QKeySequence(Qt::Key_F2), layerTree_);
+  renameShortcut->setContext(Qt::WidgetShortcut);
+  connect(renameShortcut, &QShortcut::activated, this,
+          &LayerPanel::onRenameLayer);
   mainLayout->addWidget(layerTree_, 1);
 
-  // Layer controls row 1 - Add/Delete/Duplicate/Merge
-  QHBoxLayout *controlsRow1 = new QHBoxLayout();
-  controlsRow1->setSpacing(6);
-  controlsRow1->setAlignment(Qt::AlignHCenter);
+  // Layer controls: two rows of five, leaving the height to the list.
+  auto *controls = new QGridLayout();
+  controls->setSpacing(4);
+  controls->setAlignment(Qt::AlignHCenter);
 
   addButton_ = new AnimatedPushButton("", container);
   addButton_->setToolTip("Add new layer");
@@ -291,7 +376,7 @@ void LayerPanel::setupUI() {
   static_cast<AnimatedPushButton *>(addButton_)
       ->setVariant(AnimatedButtonBase::Variant::Compact);
   connect(addButton_, &QPushButton::clicked, this, &LayerPanel::onAddLayer);
-  controlsRow1->addWidget(addButton_);
+  controls->addWidget(addButton_, 0, 0);
 
   deleteButton_ = new AnimatedPushButton("", container);
   deleteButton_->setToolTip("Delete layer");
@@ -301,7 +386,7 @@ void LayerPanel::setupUI() {
       ->setVariant(AnimatedButtonBase::Variant::Compact);
   connect(deleteButton_, &QPushButton::clicked, this,
           &LayerPanel::onDeleteLayer);
-  controlsRow1->addWidget(deleteButton_);
+  controls->addWidget(deleteButton_, 0, 1);
 
   duplicateButton_ = new AnimatedPushButton("", container);
   duplicateButton_->setToolTip("Duplicate layer");
@@ -311,7 +396,7 @@ void LayerPanel::setupUI() {
       ->setVariant(AnimatedButtonBase::Variant::Compact);
   connect(duplicateButton_, &QPushButton::clicked, this,
           &LayerPanel::onDuplicateLayer);
-  controlsRow1->addWidget(duplicateButton_);
+  controls->addWidget(duplicateButton_, 0, 2);
 
   mergeButton_ = new AnimatedPushButton("", container);
   mergeButton_->setToolTip("Merge with layer below");
@@ -320,14 +405,7 @@ void LayerPanel::setupUI() {
   static_cast<AnimatedPushButton *>(mergeButton_)
       ->setVariant(AnimatedButtonBase::Variant::Compact);
   connect(mergeButton_, &QPushButton::clicked, this, &LayerPanel::onMergeDown);
-  controlsRow1->addWidget(mergeButton_);
-
-  mainLayout->addLayout(controlsRow1);
-
-  // Layer controls row 2 - Move/Visibility/Lock
-  QHBoxLayout *controlsRow2 = new QHBoxLayout();
-  controlsRow2->setSpacing(6);
-  controlsRow2->setAlignment(Qt::AlignHCenter);
+  controls->addWidget(mergeButton_, 0, 3);
 
   moveUpButton_ = new AnimatedPushButton("", container);
   moveUpButton_->setToolTip("Move layer up");
@@ -337,7 +415,7 @@ void LayerPanel::setupUI() {
       ->setVariant(AnimatedButtonBase::Variant::Compact);
   connect(moveUpButton_, &QPushButton::clicked, this,
           &LayerPanel::onMoveLayerUp);
-  controlsRow2->addWidget(moveUpButton_);
+  controls->addWidget(moveUpButton_, 1, 0);
 
   moveDownButton_ = new AnimatedPushButton("", container);
   moveDownButton_->setToolTip("Move layer down");
@@ -347,7 +425,7 @@ void LayerPanel::setupUI() {
       ->setVariant(AnimatedButtonBase::Variant::Compact);
   connect(moveDownButton_, &QPushButton::clicked, this,
           &LayerPanel::onMoveLayerDown);
-  controlsRow2->addWidget(moveDownButton_);
+  controls->addWidget(moveDownButton_, 1, 1);
 
   visibilityButton_ = new AnimatedPushButton("", container);
   visibilityButton_->setToolTip("Toggle visibility");
@@ -359,7 +437,7 @@ void LayerPanel::setupUI() {
       ->setVariant(AnimatedButtonBase::Variant::Compact);
   connect(visibilityButton_, &QPushButton::clicked, this,
           &LayerPanel::onVisibilityToggled);
-  controlsRow2->addWidget(visibilityButton_);
+  controls->addWidget(visibilityButton_, 1, 2);
 
   lockButton_ = new AnimatedPushButton("", container);
   lockButton_->setToolTip("Toggle lock");
@@ -369,24 +447,17 @@ void LayerPanel::setupUI() {
   static_cast<AnimatedPushButton *>(lockButton_)
       ->setVariant(AnimatedButtonBase::Variant::Compact);
   connect(lockButton_, &QPushButton::clicked, this, &LayerPanel::onLockToggled);
-  controlsRow2->addWidget(lockButton_);
-
-  mainLayout->addLayout(controlsRow2);
-
-  // Layer controls row 3 - Merge Items/Flatten All
-  QHBoxLayout *controlsRow3 = new QHBoxLayout();
-  controlsRow3->setSpacing(6);
-  controlsRow3->setAlignment(Qt::AlignHCenter);
+  controls->addWidget(lockButton_, 1, 3);
 
   mergeItemsButton_ = new AnimatedPushButton("Grp", container);
-  mergeItemsButton_->setToolTip("Merge selected items into group");
+  mergeItemsButton_->setToolTip("Group the selected objects");
   applyLayerButtonIcon(mergeItemsButton_, ":/ui-icons/layer_group.svg", "G");
   mergeItemsButton_->setFixedSize(40, 40);
   static_cast<AnimatedPushButton *>(mergeItemsButton_)
       ->setVariant(AnimatedButtonBase::Variant::Compact);
   connect(mergeItemsButton_, &QPushButton::clicked, this,
           &LayerPanel::onMergeSelectedItems);
-  controlsRow3->addWidget(mergeItemsButton_);
+  controls->addWidget(mergeItemsButton_, 1, 4);
 
   flattenButton_ = new AnimatedPushButton("Flat", container);
   flattenButton_->setToolTip("Flatten all layers into one");
@@ -396,35 +467,46 @@ void LayerPanel::setupUI() {
       ->setVariant(AnimatedButtonBase::Variant::Compact);
   connect(flattenButton_, &QPushButton::clicked, this,
           &LayerPanel::onFlattenAll);
-  controlsRow3->addWidget(flattenButton_);
+  controls->addWidget(flattenButton_, 0, 4);
 
-  mainLayout->addLayout(controlsRow3);
+  mainLayout->addLayout(controls);
 
   // Opacity control
-  QGroupBox *opacityGroup = new QGroupBox("Layer Opacity", container);
-  QHBoxLayout *opacityLayout = new QHBoxLayout(opacityGroup);
-  opacityLayout->setContentsMargins(8, 12, 8, 8);
+  auto *properties = new QFormLayout();
+  properties->setContentsMargins(0, 0, 0, 0);
+  properties->setSpacing(6);
+  auto *opacityLayout = new QHBoxLayout();
 
-  opacitySlider_ = new QSlider(Qt::Horizontal, opacityGroup);
+  opacitySlider_ = new QSlider(Qt::Horizontal, container);
   opacitySlider_->setRange(0, 100);
   opacitySlider_->setValue(100);
   opacitySlider_->setMinimumHeight(24);
   connect(opacitySlider_, &QSlider::valueChanged, this,
           &LayerPanel::onOpacityChanged);
+  connect(opacitySlider_, &QSlider::sliderPressed, this, [this]() {
+    if (Layer *layer = layerManager_->activeLayer()) {
+      opacityDragLayer_ = layer->id();
+      opacityDragStart_ = layer->opacity();
+    }
+  });
+  connect(opacitySlider_, &QSlider::sliderReleased, this, [this]() {
+    if (Layer *layer = layerManager_->layer(opacityDragLayer_))
+      recordOpacityChange(opacityDragLayer_, opacityDragStart_,
+                          layer->opacity());
+    opacityDragLayer_ = QUuid();
+  });
+  opacitySlider_->setFocusPolicy(Qt::StrongFocus);
+  opacitySlider_->installEventFilter(this);
   opacityLayout->addWidget(opacitySlider_);
 
-  opacityLabel_ = new QLabel("100%", opacityGroup);
-  opacityLabel_->setMinimumWidth(45);
+  opacityLabel_ = new QLabel("100%", container);
+  opacityLabel_->setMinimumWidth(36);
   opacityLayout->addWidget(opacityLabel_);
 
-  mainLayout->addWidget(opacityGroup);
+  properties->addRow(tr("Opacity"), opacityLayout);
 
   // Blend mode control
-  QGroupBox *blendGroup = new QGroupBox("Blend Mode", container);
-  QHBoxLayout *blendLayout = new QHBoxLayout(blendGroup);
-  blendLayout->setContentsMargins(8, 12, 8, 8);
-
-  blendModeCombo_ = new QComboBox(blendGroup);
+  blendModeCombo_ = new QComboBox(container);
   blendModeCombo_->addItem("Normal",
                            static_cast<int>(Layer::BlendMode::Normal));
   blendModeCombo_->addItem("Multiply",
@@ -450,11 +532,12 @@ void LayerPanel::setupUI() {
   blendModeCombo_->addItem("Exclusion",
                            static_cast<int>(Layer::BlendMode::Exclusion));
   blendModeCombo_->setMinimumHeight(28);
+  blendModeCombo_->setFocusPolicy(Qt::StrongFocus);
+  blendModeCombo_->installEventFilter(this);
   connect(blendModeCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged),
           this, &LayerPanel::onBlendModeChanged);
-  blendLayout->addWidget(blendModeCombo_);
-
-  mainLayout->addWidget(blendGroup);
+  properties->addRow(tr("Blend"), blendModeCombo_);
+  mainLayout->addLayout(properties);
 
   container->setLayout(mainLayout);
 
@@ -468,7 +551,7 @@ void LayerPanel::setupUI() {
   scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   scrollArea->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
   setWidget(scrollArea);
-  setMinimumWidth(200);
+  setMinimumWidth(240);
   setMaximumWidth(280);
   applyTheme();
 }
@@ -519,7 +602,7 @@ void LayerPanel::applyTheme() {
         background-color: #f97316;
         color: #fffaf4;
       }
-      QTreeWidget::branch {
+      QTreeWidget::branch, QTreeWidget::branch:selected {
         background: transparent;
       }
       QTreeWidget::branch:has-children:!has-siblings:closed,
@@ -670,7 +753,7 @@ void LayerPanel::applyTheme() {
         background-color: #f97316;
         color: #fffaf4;
       }
-      QTreeWidget::branch {
+      QTreeWidget::branch, QTreeWidget::branch:selected {
         background: transparent;
       }
       QTreeWidget::branch:has-children:!has-siblings:closed,
@@ -794,6 +877,7 @@ void LayerPanel::refreshLayerList() {
 
   // Block signals to prevent infinite recursion
   layerTree_->blockSignals(true);
+  const int scroll = layerTree_->verticalScrollBar()->value();
 
   // Remember which layers the user collapsed. Only layers with children can
   // be collapsed (Qt never reports a childless item as expanded).
@@ -806,6 +890,12 @@ void LayerPanel::refreshLayerList() {
   }
 
   layerTree_->clear();
+
+  assignObjectNumbers();
+  int objectCount = 0;
+  for (int i = 0; i < layerManager_->layerCount(); ++i)
+    objectCount += layerManager_->layer(i)->itemCount();
+  showThumbnails_ = objectCount <= kMaxThumbnails;
 
   // Add layers in reverse order (top layer first in tree)
   for (int i = layerManager_->layerCount() - 1; i >= 0; --i) {
@@ -830,22 +920,27 @@ void LayerPanel::refreshLayerList() {
                               (isRaster ? tr(" (pixels)") : QString()));
     layerItem->setToolTip(
         0, tr("%1 layer%2\n[V] visible, [H] hidden, [L] locked")
-               .arg(isRaster ? tr("Raster (pixel)") : tr("Vector"),
-                    isActive ? tr(" - active: new drawing goes here")
-                             : QString()));
+                   .arg(isRaster ? tr("Raster (pixel)") : tr("Vector"),
+                        isActive ? tr(" - active: new drawing goes here")
+                                 : QString()) +
+               tr("\nHigher in the list is in front. Drag to reorder."));
     if (isActive)
       layerItem->setBackground(0, QColor(249, 115, 22, 45));
     layerItem->setData(0, LayerIdRole, layer->id().toString());
     layerItem->setData(0, IsLayerRole, true);
-    // Layers accept drops (items can be reordered within)
+    // Layers can be dragged to reorder them, and objects dropped on them.
     layerItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable |
-                        Qt::ItemIsDropEnabled);
+                        Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled);
 
     // Add items in reverse order (top item first = last in itemIds)
     const QList<ItemId> &ids = layer->itemIds();
     for (int j = ids.size() - 1; j >= 0; --j) {
       QTreeWidgetItem *childItem = new QTreeWidgetItem(layerItem);
       childItem->setText(0, itemDescription(ids[j]));
+      childItem->setIcon(0, itemThumbnail(ids[j]));
+      childItem->setToolTip(0, childItem->text(0) +
+                                   tr("\nHigher in the list is in front. "
+                                      "Drag to reorder or to another layer."));
       childItem->setData(0, ItemIdRole, ids[j].toString());
       childItem->setData(0, LayerIdRole, layer->id().toString());
       childItem->setData(0, IsLayerRole, false);
@@ -879,6 +974,13 @@ void LayerPanel::refreshLayerList() {
 
   // The rows are new: show the canvas selection on them again.
   onCanvasSelectionChanged();
+  // Rebuilding would otherwise jump back to the top of a long list.
+  layerTree_->doItemsLayout();
+  layerTree_->verticalScrollBar()->setValue(scroll);
+  // ...but keep the selected object in view, e.g. after Bring to Front.
+  const QList<QTreeWidgetItem *> selectedRows = layerTree_->selectedItems();
+  if (!selectedRows.isEmpty())
+    layerTree_->scrollToItem(selectedRows.first());
 
   updateButtonStates();
   updatePropertyControls();
@@ -917,8 +1019,11 @@ void LayerPanel::onCanvasSelectionChanged() {
       lastMatch = child;
     }
   }
-  if (lastMatch)
+  if (lastMatch) {
+    // Keep keyboard actions in step with what is selected on the canvas.
+    layerTree_->setCurrentItem(lastMatch, 0, QItemSelectionModel::NoUpdate);
     layerTree_->scrollToItem(lastMatch);
+  }
 
   layerTree_->blockSignals(false);
   updatingSelection_ = false;
@@ -958,10 +1063,10 @@ void LayerPanel::updatePropertyControls() {
   Layer *layer = layerManager_->activeLayer();
   if (layer) {
     opacitySlider_->blockSignals(true);
-    opacitySlider_->setValue(static_cast<int>(layer->opacity() * 100));
+    // Rounded: truncating showed 29% as 28% (0.29 * 100 < 29).
+    opacitySlider_->setValue(qRound(layer->opacity() * 100));
     opacitySlider_->blockSignals(false);
-    opacityLabel_->setText(
-        QString("%1%").arg(static_cast<int>(layer->opacity() * 100)));
+    opacityLabel_->setText(QString("%1%").arg(qRound(layer->opacity() * 100)));
 
     blendModeCombo_->blockSignals(true);
     int modeIndex =
@@ -972,27 +1077,35 @@ void LayerPanel::updatePropertyControls() {
     blendModeCombo_->blockSignals(false);
 
     visibilityButton_->setChecked(layer->isVisible());
+    visibilityButton_->setToolTip(layer->isVisible() ? tr("Hide layer")
+                                                     : tr("Show layer"));
     lockButton_->setChecked(layer->isLocked());
+    lockButton_->setToolTip(layer->isLocked() ? tr("Unlock layer")
+                                              : tr("Lock layer"));
   }
+}
+
+void LayerPanel::addRasterOrVectorLayer(const QString &name, bool raster) {
+  const LayerStackState before = layerManager_->captureState();
+  layerManager_->createLayer(name, raster ? Layer::Type::Raster
+                                          : Layer::Type::Vector);
+  // Draw on the layer the user just added.
+  layerManager_->setActiveLayer(layerManager_->layerCount() - 1);
+  recordLayerStructureChange(tr("Add Layer"), before);
+  emit addLayerRequested();
 }
 
 void LayerPanel::onAddLayer() {
   if (layerManager_) {
-    int count = layerManager_->layerCount();
-    layerManager_->createLayer(QString("Layer %1").arg(count + 1));
-    // Draw on the layer the user just added.
-    layerManager_->setActiveLayer(layerManager_->layerCount() - 1);
-    emit addLayerRequested();
+    addRasterOrVectorLayer(
+        QString("Layer %1").arg(layerManager_->layerCount() + 1), false);
   }
 }
 
 void LayerPanel::onAddRasterLayer() {
   if (layerManager_) {
-    int count = layerManager_->layerCount();
-    layerManager_->createLayer(QString("Raster %1").arg(count + 1),
-                               Layer::Type::Raster);
-    layerManager_->setActiveLayer(layerManager_->layerCount() - 1);
-    emit addLayerRequested();
+    addRasterOrVectorLayer(
+        QString("Raster %1").arg(layerManager_->layerCount() + 1), true);
   }
 }
 
@@ -1006,73 +1119,64 @@ void LayerPanel::onDeleteLayer() {
     return;
   }
 
-  int activeIndex = layerManager_->activeLayerIndex();
-  if (activeIndex >= 0) {
-    Layer *layer = layerManager_->layer(activeIndex);
-    if (layer && layer->itemCount() > 0) {
-      QMessageBox::StandardButton reply = QMessageBox::question(
-          this, "Delete Layer",
-          QString("Layer '%1' contains %2 items. Delete anyway?")
-              .arg(layer->name())
-              .arg(layer->itemCount()),
-          QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-      if (reply != QMessageBox::Yes) {
-        return;
-      }
-    }
-    // Park the items so Undo can bring the whole layer back.
-    const LayerStackState before = layerManager_->captureState();
-    QList<ItemId> parked;
-    if (layer)
-      parked = layer->itemIds();
-    if (!layerManager_->deleteLayer(activeIndex, /*keepItemsForUndo=*/true))
+  Layer *layer = layerManager_->activeLayer();
+  if (!layer)
+    return;
+  const QUuid layerId = layer->id();
+  if (layer->itemCount() > 0) {
+    QString text = tr("Layer '%1' contains %n object(s). Delete it anyway?",
+                      nullptr, layer->itemCount())
+                       .arg(layer->name());
+    if (layer->isLocked())
+      text.prepend(tr("This layer is locked.\n\n"));
+    QMessageBox::StandardButton reply = QMessageBox::question(
+        this, "Delete Layer", text, QMessageBox::Yes | QMessageBox::No,
+        QMessageBox::No);
+    if (reply != QMessageBox::Yes) {
       return;
-    const LayerStackState after = layerManager_->captureState();
-    if (canvas_) {
-      QPointer<LayerManager> layers(layerManager_);
-      QPointer<LayerPanel> self(this);
-      ItemStore *store = itemStore_;
-      canvas_->addAction(std::make_unique<CallbackAction>(
-          tr("Delete Layer"),
-          [layers, store, parked, before]() {
-            if (store)
-              for (const ItemId &id : parked)
-                store->restoreItem(id);
-            if (layers)
-              layers->restoreState(before);
-          },
-          [layers, store, parked, after]() {
-            if (store)
-              for (const ItemId &id : parked)
-                store->scheduleDelete(id, true);
-            if (layers)
-              layers->restoreState(after);
-          }));
     }
-    emit deleteLayerRequested();
   }
+  // The dialog ran an event loop: find the layer again.
+  int index = -1;
+  for (int i = 0; i < layerManager_->layerCount(); ++i)
+    if (layerManager_->layer(i)->id() == layerId)
+      index = i;
+  const LayerStackState before = layerManager_->captureState();
+  // Park the items so Undo can bring the whole layer back.
+  if (!layerManager_->deleteLayer(index,
+                                  /*keepItemsForUndo=*/canvas_ != nullptr))
+    return;
+  recordLayerStructureChange(tr("Delete Layer"), before);
+  emit deleteLayerRequested();
 }
 
 // Index 0 is the bottom of the stack and the tree lists the top layer first,
 // so "up" on screen means a higher index (LayerManager::moveLayerDown).
 void LayerPanel::onMoveLayerUp() {
   if (layerManager_) {
-    int activeIndex = layerManager_->activeLayerIndex();
-    layerManager_->moveLayerDown(activeIndex);
+    const LayerStackState before = layerManager_->captureState();
+    if (layerManager_->moveLayerDown(layerManager_->activeLayerIndex()))
+      recordLayerStructureChange(tr("Move Layer"), before);
   }
 }
 
 void LayerPanel::onMoveLayerDown() {
   if (layerManager_) {
-    int activeIndex = layerManager_->activeLayerIndex();
-    layerManager_->moveLayerUp(activeIndex);
+    const LayerStackState before = layerManager_->captureState();
+    if (layerManager_->moveLayerUp(layerManager_->activeLayerIndex()))
+      recordLayerStructureChange(tr("Move Layer"), before);
   }
 }
 
 void LayerPanel::onDuplicateLayer() {
   if (layerManager_) {
-    int activeIndex = layerManager_->activeLayerIndex();
-    layerManager_->duplicateLayer(activeIndex);
+    const LayerStackState before = layerManager_->captureState();
+    if (Layer *copy =
+            layerManager_->duplicateLayer(layerManager_->activeLayerIndex())) {
+      // Work continues on the copy.
+      layerManager_->setActiveLayer(copy->id());
+      recordLayerStructureChange(tr("Duplicate Layer"), before);
+    }
   }
 }
 
@@ -1090,28 +1194,114 @@ void LayerPanel::onMergeDown() {
                              tr("Show both layers before merging them."));
     return;
   }
+  if (layerManager_->mergeDownNeedsPicture(activeIndex)) {
+    QMessageBox box(
+        QMessageBox::Question, tr("Merge Down"),
+        tr("These layers differ in opacity or blend mode. To keep the drawing "
+           "looking the same, they will be merged into a single picture: its "
+           "shapes and text can no longer be edited separately."),
+        QMessageBox::Cancel, this);
+    QPushButton *merge =
+        box.addButton(tr("Merge as Picture"), QMessageBox::AcceptRole);
+    box.setDefaultButton(merge);
+    box.exec();
+    if (box.clickedButton() != merge)
+      return;
+  }
   const LayerStackState before = layerManager_->captureState();
   if (layerManager_->mergeDown(activeIndex))
-    recordLayerStructureChange(tr("Merge Down"), before);
+    recordLayerStructureChange(tr("Merge Down"), before, combineMergedPixels());
 }
 
-void LayerPanel::recordLayerStructureChange(const QString &description,
-                                            const LayerStackState &before) {
+std::vector<std::unique_ptr<Action>> LayerPanel::combineMergedPixels() {
+  Layer *active = layerManager_->activeLayer();
+  if (!canvas_ || !canvas_->itemStore() || !active)
+    return {};
+  return combineRasterItems(*active, *canvas_->itemStore());
+}
+
+void LayerPanel::recordLayerStructureChange(
+    const QString &description, const LayerStackState &before,
+    std::vector<std::unique_ptr<Action>> pixelEdits) {
   if (!canvas_ || !layerManager_)
     return;
-  const LayerStackState after = layerManager_->captureState();
-  QPointer<LayerManager> layers(layerManager_);
-  canvas_->addAction(std::make_unique<CallbackAction>(
-      description,
-      [layers, before]() {
-        if (layers)
-          layers->restoreState(before);
-      },
-      [layers, after]() {
-        if (layers)
-          layers->restoreState(after);
-      }));
+  auto change = std::make_unique<LayerStackAction>(
+      description, layerManager_, canvas_->itemStore(), before,
+      layerManager_->captureState());
+  if (pixelEdits.empty()) {
+    canvas_->addAction(std::move(change));
+  } else {
+    auto composite = std::make_unique<CompositeAction>();
+    for (auto &edit : pixelEdits)
+      composite->addAction(std::move(edit));
+    composite->addAction(std::move(change));
+    canvas_->addAction(std::move(composite));
+  }
   refreshLayerList();
+}
+
+void LayerPanel::recordLayerEdit(const QString &description, const QUuid &id,
+                                 std::function<void(Layer &)> undo,
+                                 std::function<void(Layer &)> redo) {
+  if (!canvas_)
+    return;
+  QPointer<LayerManager> layers(layerManager_);
+  QPointer<LayerPanel> panel(this);
+  auto replay = [layers, panel, id](const std::function<void(Layer &)> &fn) {
+    Layer *layer = layers ? layers->layer(id) : nullptr;
+    if (!layer)
+      return;
+    fn(*layer);
+    layers->notifyLayerChanged(layer);
+    if (panel) {
+      panel->refreshLayerList();
+      if (panel->canvas_) // blend modes change no item
+        panel->canvas_->viewport()->update();
+    }
+  };
+  canvas_->addAction(std::make_unique<CallbackAction>(
+      description, [replay, undo]() { replay(undo); },
+      [replay, redo]() { replay(redo); }));
+}
+
+void LayerPanel::onItemsDropped(const QList<ItemId> &ids, const QUuid &layerId,
+                                int index) {
+  Layer *target = layerManager_ ? layerManager_->layer(layerId) : nullptr;
+  if (!target)
+    return;
+  for (const ItemId &id : ids) {
+    Layer *source = layerManager_->findLayerForItem(id);
+    if (!source)
+      continue;
+    if (source->isLocked() || target->isLocked()) {
+      showStatus(tr("Unlock the layer to move objects in or out of it."));
+      return;
+    }
+    if (source != target && itemStore_ &&
+        dynamic_cast<RasterLayerItem *>(itemStore_->item(id))) {
+      showStatus(tr("Pixels stay on their layer; use Merge Down to combine "
+                    "raster layers."));
+      return;
+    }
+  }
+  const LayerStackState before = layerManager_->captureState();
+  if (!layerManager_->moveItemsToLayer(ids, layerId, index))
+    return;
+  layerManager_->setActiveLayer(layerId);
+  recordLayerStructureChange(tr("Move Objects"), before);
+}
+
+void LayerPanel::onLayerDropped(const QUuid &layerId, int index) {
+  if (!layerManager_)
+    return;
+  const LayerStackState before = layerManager_->captureState();
+  for (int i = 0; i < layerManager_->layerCount(); ++i) {
+    if (layerManager_->layer(i)->id() != layerId)
+      continue;
+    if (layerManager_->moveLayer(i, index))
+      recordLayerStructureChange(tr("Move Layer"), before);
+    return;
+  }
 }
 
 void LayerPanel::onMergeSelectedItems() {
@@ -1183,7 +1373,7 @@ void LayerPanel::onFlattenAll() {
 
   const LayerStackState before = layerManager_->captureState();
   if (layerManager_->flattenAll())
-    recordLayerStructureChange(tr("Flatten"), before);
+    recordLayerStructureChange(tr("Flatten"), before, combineMergedPixels());
 }
 
 void LayerPanel::onTreeSelectionChanged() {
@@ -1196,25 +1386,27 @@ void LayerPanel::onTreeSelectionChanged() {
 
   // Gather all data from tree items BEFORE triggering any signals that
   // could call refreshLayerList() and destroy the tree items.
-  QTreeWidgetItem *first = selected.first();
-  bool isLayer = first->data(0, IsLayerRole).toBool();
-  QUuid layerId(first->data(0, LayerIdRole).toString());
+  // The row just clicked decides the active layer (not the first selected).
+  QTreeWidgetItem *current = layerTree_->currentItem();
+  QTreeWidgetItem *lead =
+      current && current->isSelected() ? current : selected.first();
+  const bool isLayer = lead->data(0, IsLayerRole).toBool();
+  const QUuid layerId(lead->data(0, LayerIdRole).toString());
 
   QList<ItemId> selectedItemIds;
-  if (!isLayer) {
-    for (QTreeWidgetItem *sel : selected) {
-      if (sel->data(0, IsLayerRole).toBool())
-        continue;
-      selectedItemIds.append(
-          ItemId::fromString(sel->data(0, ItemIdRole).toString()));
-    }
+  for (QTreeWidgetItem *sel : selected) {
+    if (sel->data(0, IsLayerRole).toBool())
+      continue;
+    selectedItemIds.append(
+        ItemId::fromString(sel->data(0, ItemIdRole).toString()));
   }
 
   // Now safe to trigger signals — tree items may be destroyed after this
   updatingSelection_ = true;
   layerManager_->setActiveLayer(layerId);
 
-  if (!isLayer && canvas_ && canvas_->scene() && itemStore_) {
+  if ((!isLayer || !selectedItemIds.isEmpty()) && canvas_ && canvas_->scene() &&
+      itemStore_) {
     canvas_->scene()->clearSelection();
     for (const ItemId &id : selectedItemIds) {
       if (QGraphicsItem *gItem = itemStore_->item(id)) {
@@ -1267,35 +1459,71 @@ void LayerPanel::onOpacityChanged(int value) {
   if (layerManager_) {
     Layer *layer = layerManager_->activeLayer();
     if (layer) {
+      const qreal previous = layer->opacity();
       layer->setOpacity(value / 100.0);
       opacityLabel_->setText(QString("%1%").arg(value));
       layerManager_->notifyLayerChanged(layer);
+      // A drag is recorded once, on release; keys and clicks right away.
+      if (!opacitySlider_->isSliderDown())
+        recordOpacityChange(layer->id(), previous, layer->opacity());
     }
   }
+}
+
+void LayerPanel::recordOpacityChange(const QUuid &id, qreal from, qreal to) {
+  if (qFuzzyCompare(1.0 + from, 1.0 + to))
+    return;
+  recordLayerEdit(
+      tr("Layer Opacity"), id, [from](Layer &layer) { layer.setOpacity(from); },
+      [to](Layer &layer) { layer.setOpacity(to); });
 }
 
 void LayerPanel::onBlendModeChanged(int index) {
   if (layerManager_) {
     Layer *layer = layerManager_->activeLayer();
     if (layer && index >= 0) {
+      const Layer::BlendMode previous = layer->blendMode();
       auto mode = static_cast<Layer::BlendMode>(
           blendModeCombo_->itemData(index).toInt());
+      if (mode == previous)
+        return;
       layer->setBlendMode(mode);
       layerManager_->notifyLayerChanged(layer);
       if (canvas_) {
         canvas_->viewport()->update();
       }
+      recordLayerEdit(
+          tr("Blend Mode"), layer->id(),
+          [previous](Layer &l) { l.setBlendMode(previous); },
+          [mode](Layer &l) { l.setBlendMode(mode); });
     }
   }
+}
+
+bool LayerPanel::eventFilter(QObject *watched, QEvent *event) {
+  // Scrolling the panel must not change opacity or blend mode just because
+  // the pointer passes over their controls.
+  if (event->type() == QEvent::Wheel &&
+      (watched == opacitySlider_ || watched == blendModeCombo_) &&
+      !static_cast<QWidget *>(watched)->hasFocus()) {
+    event->ignore();
+    return true;
+  }
+  return QDockWidget::eventFilter(watched, event);
 }
 
 void LayerPanel::onVisibilityToggled() {
   if (layerManager_) {
     Layer *layer = layerManager_->activeLayer();
     if (layer) {
-      layer->setVisible(!layer->isVisible());
+      const bool visible = !layer->isVisible();
+      layer->setVisible(visible);
       layerManager_->notifyLayerChanged(layer);
       visibilityButton_->setChecked(layer->isVisible());
+      recordLayerEdit(
+          visible ? tr("Show Layer") : tr("Hide Layer"), layer->id(),
+          [visible](Layer &l) { l.setVisible(!visible); },
+          [visible](Layer &l) { l.setVisible(visible); });
       refreshLayerList();
     }
   }
@@ -1305,20 +1533,17 @@ void LayerPanel::onLockToggled() {
   if (layerManager_) {
     Layer *layer = layerManager_->activeLayer();
     if (layer) {
-      layer->setLocked(!layer->isLocked());
+      const bool locked = !layer->isLocked();
+      layer->setLocked(locked);
       layerManager_->notifyLayerChanged(layer);
       lockButton_->setChecked(layer->isLocked());
+      recordLayerEdit(
+          locked ? tr("Lock Layer") : tr("Unlock Layer"), layer->id(),
+          [locked](Layer &l) { l.setLocked(!locked); },
+          [locked](Layer &l) { l.setLocked(locked); });
       refreshLayerList();
     }
   }
-}
-
-void LayerPanel::onTreeItemDropped(QTreeWidgetItem *item, int fromIndex,
-                                   int toIndex) {
-  Q_UNUSED(item);
-  Q_UNUSED(fromIndex);
-  Q_UNUSED(toIndex);
-  // Handled via dropEvent override in tree widget
 }
 
 void LayerPanel::onLayerTreeContextMenuRequested(const QPoint &pos) {
@@ -1371,6 +1596,7 @@ void LayerPanel::onLayerTreeContextMenuRequested(const QPoint &pos) {
     QAction *addLayerAction = menu.addAction("Add Layer");
     menu.addSeparator();
     QAction *renameLayerAction = menu.addAction("Rename Layer...");
+    QAction *resizeLayerAction = menu.addAction(tr("Resize Layer Contents..."));
     QAction *duplicateLayerAction = menu.addAction("Duplicate Layer");
     QAction *mergeDownAction = menu.addAction("Merge Down");
     QAction *deleteLayerAction = menu.addAction("Delete Layer");
@@ -1389,6 +1615,8 @@ void LayerPanel::onLayerTreeContextMenuRequested(const QPoint &pos) {
     toggleLockAction->setCheckable(true);
     toggleLockAction->setChecked(layer && layer->isLocked());
 
+    resizeLayerAction->setEnabled(canvas_ && layer->itemCount() > 0 &&
+                                  layer->isVisible() && !layer->isLocked());
     deleteLayerAction->setEnabled(layerCount > 1);
     mergeDownAction->setEnabled(layerIndex > 0);
     moveLayerUpAction->setEnabled(layerIndex >= 0 &&
@@ -1410,6 +1638,8 @@ void LayerPanel::onLayerTreeContextMenuRequested(const QPoint &pos) {
 
     if (chosen == renameLayerAction) {
       onRenameLayer();
+    } else if (chosen == resizeLayerAction) {
+      canvas_->scaleActiveLayer();
     } else if (chosen == duplicateLayerAction) {
       onDuplicateLayer();
     } else if (chosen == mergeDownAction) {
@@ -1455,6 +1685,13 @@ void LayerPanel::onLayerTreeContextMenuRequested(const QPoint &pos) {
 
   const bool hasItems = !selectedItemIds.isEmpty();
   const bool hasCanvas = canvas_ && canvas_->scene();
+  // Objects on hidden or locked layers cannot be selected on the canvas, so
+  // the commands below would silently do nothing for them.
+  const bool editable =
+      hasCanvas && !canvas_->scene()->selectedItems().isEmpty();
+  if (hasCanvas && !editable)
+    menu.addAction(tr("Object or layer is hidden or locked"))
+        ->setEnabled(false);
 
   QAction *deleteItemsAction = menu.addAction(
       selectedItemIds.size() > 1 ? "Delete Selected Items" : "Delete Item");
@@ -1465,12 +1702,12 @@ void LayerPanel::onLayerTreeContextMenuRequested(const QPoint &pos) {
   QAction *sendBackwardAction = menu.addAction("Send Backward");
   QAction *sendToBackAction = menu.addAction("Send to Back");
 
-  deleteItemsAction->setEnabled(hasItems && hasCanvas);
-  mergeItemsAction->setEnabled(hasCanvas && selectedItemIds.size() > 1);
-  bringToFrontAction->setEnabled(hasItems && hasCanvas && canBringForward);
-  bringForwardAction->setEnabled(hasItems && hasCanvas && canBringForward);
-  sendBackwardAction->setEnabled(hasItems && hasCanvas && canSendBackward);
-  sendToBackAction->setEnabled(hasItems && hasCanvas && canSendBackward);
+  deleteItemsAction->setEnabled(hasItems && editable);
+  mergeItemsAction->setEnabled(editable && selectedItemIds.size() > 1);
+  bringToFrontAction->setEnabled(hasItems && editable && canBringForward);
+  bringForwardAction->setEnabled(hasItems && editable && canBringForward);
+  sendBackwardAction->setEnabled(hasItems && editable && canSendBackward);
+  sendToBackAction->setEnabled(hasItems && editable && canSendBackward);
 
   QAction *chosen = menu.exec(globalPos);
   if (!chosen || !hasCanvas) {
@@ -1525,9 +1762,44 @@ void LayerPanel::onRenameLayer() {
     return;
   }
 
+  const QString previous = layer->name();
   layer->setName(name);
   layerManager_->notifyLayerChanged(layer);
   refreshLayerList();
+  recordLayerEdit(
+      tr("Rename Layer"), layerId,
+      [previous](Layer &l) { l.setName(previous); },
+      [name](Layer &l) { l.setName(name); });
+}
+
+QString LayerPanel::numberedName(QGraphicsItem *item,
+                                 const QString &kind) const {
+  QVariant number = item->data(kObjectNumberKey);
+  if (!number.isValid()) {
+    number = ++nameCounters_[kind];
+    item->setData(kObjectNumberKey, number);
+  }
+  return QStringLiteral("%1 %2").arg(kind).arg(number.toInt());
+}
+
+// Number the objects bottom-up, so the oldest (lowest) one gets 1 although
+// the list is filled from the top.
+void LayerPanel::assignObjectNumbers() {
+  if (!layerManager_ || !itemStore_)
+    return;
+  QList<ItemId> ids;
+  for (int i = 0; i < layerManager_->layerCount(); ++i)
+    ids.append(layerManager_->layer(i)->itemIds());
+  bool anyNumbered = false;
+  for (const ItemId &id : ids) {
+    QGraphicsItem *item = itemStore_->item(id);
+    anyNumbered =
+        anyNumbered || (item && item->data(kObjectNumberKey).isValid());
+  }
+  if (!anyNumbered) // a new or freshly loaded document
+    nameCounters_.clear();
+  for (const ItemId &id : ids)
+    itemDescription(id);
 }
 
 QString LayerPanel::itemDescription(const ItemId &id) const {
@@ -1538,58 +1810,130 @@ QString LayerPanel::itemDescription(const ItemId &id) const {
   if (!item)
     return "(deleted)";
 
-  if (dynamic_cast<QGraphicsRectItem *>(item))
-    return "Rectangle";
-  if (dynamic_cast<QGraphicsEllipseItem *>(item))
-    return "Ellipse";
-  if (auto *text = dynamic_cast<QGraphicsTextItem *>(item)) {
-    QString t = text->toPlainText().left(20);
-    return t.isEmpty() ? "Text" : QString("Text: %1").arg(t);
-  }
-  if (dynamic_cast<QGraphicsLineItem *>(item))
-    return "Line";
-  if (dynamic_cast<WireItem *>(item))
-    return "Wire";
-  if (dynamic_cast<QGraphicsPathItem *>(item))
-    return "Path";
-  if (dynamic_cast<MermaidTextItem *>(item))
-    return "Mermaid Diagram";
-  if (auto *arch = dynamic_cast<ArchitectureElementItem *>(item))
-    return QString("Element: %1").arg(arch->label());
-  if (auto *elec = dynamic_cast<ElectronicsElementItem *>(item))
-    return QString("Element: %1").arg(elec->label());
-  if (dynamic_cast<QGraphicsPixmapItem *>(item))
-    return "Image";
-  if (auto *group = dynamic_cast<QGraphicsItemGroup *>(item)) {
+  const auto textName = [](const QString &kind, const QString &text) {
+    const QString line = text.simplified().left(24);
+    return line.isEmpty() ? kind : QString("%1: %2").arg(kind, line);
+  };
+
+  QString name;
+  if (dynamic_cast<QGraphicsRectItem *>(item)) {
+    name = numberedName(item, tr("Rectangle"));
+  } else if (dynamic_cast<QGraphicsEllipseItem *>(item)) {
+    name = numberedName(item, tr("Ellipse"));
+  } else if (auto *text = dynamic_cast<QGraphicsTextItem *>(item)) {
+    name = textName(tr("Text"), text->toPlainText());
+  } else if (dynamic_cast<QGraphicsLineItem *>(item)) {
+    name = numberedName(item, tr("Line"));
+  } else if (auto *wire = dynamic_cast<WireItem *>(item)) {
+    name = numberedName(item, tr("Wire"));
+    // Say what the wire connects: that is what tells wires apart.
+    const ItemId from = itemStore_->idForItem(wire->sourceElement());
+    const ItemId to = itemStore_->idForItem(wire->destElement());
+    if (from.isValid() && to.isValid())
+      name += QString(" (%1 to %2)")
+                  .arg(itemDescription(from), itemDescription(to));
+  } else if (dynamic_cast<QGraphicsPathItem *>(item)) {
+    name =
+        numberedName(item, item->data(AppConstants::HighlighterDataKey).toBool()
+                               ? tr("Highlight")
+                               : tr("Path"));
+  } else if (dynamic_cast<MermaidTextItem *>(item)) {
+    name = numberedName(item, tr("Mermaid Diagram"));
+  } else if (auto *arch = dynamic_cast<ArchitectureElementItem *>(item)) {
+    name =
+        arch->isRenamed() ? arch->label() : numberedName(item, arch->label());
+  } else if (auto *elec = dynamic_cast<ElectronicsElementItem *>(item)) {
+    // Labels are schematic letters, so read like designators: R1, C2.
+    name =
+        elec->isRenamed() ? elec->label() : numberedName(item, elec->label());
+    name.remove(name.lastIndexOf(' '), 1);
+  } else if (auto *image = dynamic_cast<QGraphicsPixmapItem *>(item)) {
+    name = QString("%1 (%2\u00d7%3)")
+               .arg(numberedName(item, tr("Image")))
+               .arg(image->pixmap().width())
+               .arg(image->pixmap().height());
+  } else if (auto *group = dynamic_cast<QGraphicsItemGroup *>(item)) {
     // Detect arrow groups: a line + polygon child pair
-    QList<QGraphicsItem *> children = group->childItems();
-    if (children.size() == 2) {
-      bool hasLine = false, hasPoly = false;
-      for (QGraphicsItem *c : children) {
-        if (dynamic_cast<QGraphicsLineItem *>(c))
-          hasLine = true;
-        if (dynamic_cast<QGraphicsPolygonItem *>(c))
-          hasPoly = true;
-      }
-      if (hasLine && hasPoly)
-        return "Arrow";
+    const QList<QGraphicsItem *> children = group->childItems();
+    bool hasLine = false, hasPoly = false;
+    for (QGraphicsItem *c : children) {
+      hasLine = hasLine || dynamic_cast<QGraphicsLineItem *>(c);
+      hasPoly = hasPoly || dynamic_cast<QGraphicsPolygonItem *>(c);
     }
-    return "Group";
-  }
-  if (dynamic_cast<QGraphicsPolygonItem *>(item))
-    return "Polygon";
-  if (auto *latexText = dynamic_cast<LatexTextItem *>(item)) {
-    QString t = latexText->text().left(20);
-    return t.isEmpty() ? "Text" : QString("Text: %1").arg(t);
-  }
-  if (auto *pathText = dynamic_cast<TextOnPathItem *>(item)) {
-    QString t = pathText->text().left(20);
-    return t.isEmpty() ? "Path Text" : QString("Path Text: %1").arg(t);
+    if (children.size() == 2 && hasLine && hasPoly)
+      name = numberedName(item, tr("Arrow"));
+    else
+      name = tr("%1 (%2 objects)")
+                 .arg(numberedName(item, tr("Group")))
+                 .arg(children.size());
+  } else if (auto *polygon = dynamic_cast<QGraphicsPolygonItem *>(item)) {
+    name = numberedName(item, polygon->polygon().size() == 4 ? tr("Diamond")
+                                                             : tr("Polygon"));
+  } else if (auto *latexText = dynamic_cast<LatexTextItem *>(item)) {
+    name = textName(tr("Text"), latexText->text());
+  } else if (auto *pathText = dynamic_cast<TextOnPathItem *>(item)) {
+    name = textName(tr("Path Text"), pathText->text());
+  } else if (dynamic_cast<RasterLayerItem *>(item)) {
+    name = tr("Pixels");
+  } else if (dynamic_cast<BrushStrokeItem *>(item)) {
+    name = numberedName(item, tr("Brush Stroke"));
+  } else {
+    name = numberedName(item, tr("Element"));
   }
 
-  if (dynamic_cast<RasterLayerItem *>(item))
-    return tr("Pixels");
-  if (dynamic_cast<BrushStrokeItem *>(item))
-    return tr("Brush Stroke");
-  return "Element";
+  // Object locks (not layer locks): such objects cannot be picked on the
+  // canvas, so the list has to say why.
+  if (item->data(0).toString() == QLatin1String("locked"))
+    name += tr(" [locked]");
+  return name;
+}
+
+QIcon LayerPanel::itemThumbnail(const ItemId &id) const {
+  QGraphicsItem *item = itemStore_ ? itemStore_->item(id) : nullptr;
+  if (!item || !showThumbnails_)
+    return QIcon();
+
+  QRectF bounds = item->boundingRect();
+  if (item->type() == RasterLayerItem::Type)
+    bounds =
+        QRectF(static_cast<RasterLayerItem *>(item)->surface().opaqueBounds());
+  if (dynamic_cast<QGraphicsItemGroup *>(item))
+    bounds = item->childrenBoundingRect();
+  bounds = item->mapToScene(bounds).boundingRect();
+
+  const QSizeF size(kThumbnailSize);
+  const qreal dpr = devicePixelRatioF();
+  QPixmap pixmap((size * dpr).toSize());
+  pixmap.setDevicePixelRatio(dpr);
+  pixmap.fill(canvas_ ? canvas_->backgroundColor() : QColor(Qt::black));
+  const qreal scale = qMin((size.width() - 4) / qMax(bounds.width(), 1.0),
+                           (size.height() - 4) / qMax(bounds.height(), 1.0));
+  // Painted large and then smoothed down. Diagram elements cache themselves as
+  // pixmaps and come out cropped if painted below their natural size.
+  const bool cachesItself = dynamic_cast<ArchitectureElementItem *>(item) ||
+                            dynamic_cast<ElectronicsElementItem *>(item) ||
+                            dynamic_cast<QGraphicsItemGroup *>(item);
+  const qreal sample =
+      cachesItself ? qBound(4.0, std::ceil(1.0 / scale), 10.0) : 4.0;
+  const QTransform view =
+      QTransform::fromTranslate(-bounds.center().x(), -bounds.center().y()) *
+      QTransform::fromScale(scale * sample, scale * sample) *
+      QTransform::fromTranslate(size.width() * sample / 2,
+                                size.height() * sample / 2);
+  QImage large((size * sample).toSize(), QImage::Format_ARGB32_Premultiplied);
+  large.fill(Qt::transparent);
+  {
+    QPainter painter(&large);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    paintThumbnail(painter, item, view, 1.5 * sample);
+  }
+  const QImage small = large.scaled(
+      (size * dpr).toSize(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+  QPainter painter(&pixmap);
+  // Repeating keeps hairlines visible; opaque pixels are unaffected.
+  for (int pass = 0; pass < 3; ++pass)
+    painter.drawImage(QRectF(QPointF(), size), small);
+  painter.end();
+  return QIcon(pixmap);
 }

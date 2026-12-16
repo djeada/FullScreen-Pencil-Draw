@@ -11,7 +11,7 @@ CircleTool::~CircleTool() = default;
 
 QGraphicsItem *CircleTool::createShape(const QPointF &startPos) {
   auto *ellipse = new QGraphicsEllipseItem(QRectF(startPos, startPos));
-  ellipse->setPen(renderer_->currentPen());
+  ellipse->setPen(shapePen());
   if (renderer_->isFilledShapes()) {
     ellipse->setBrush(renderer_->currentBrush());
   }

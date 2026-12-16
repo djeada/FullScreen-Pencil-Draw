@@ -10,7 +10,11 @@
 #include <QDrag>
 #include <QEnterEvent>
 #include <QGridLayout>
+#include <QHBoxLayout>
 #include <QIcon>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QLineEdit>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
@@ -666,6 +670,25 @@ ElementBankPanel::ElementBankPanel(QWidget *parent)
   switcher_ = new DomainSwitcher(outer);
   outerLayout->addWidget(switcher_);
 
+  // Search field
+  searchEdit_ = new QLineEdit(outer);
+  searchEdit_->setObjectName(QStringLiteral("elementSearch"));
+  searchEdit_->setPlaceholderText(tr("Search elements..."));
+  searchEdit_->setClearButtonEnabled(true);
+  searchEdit_->installEventFilter(this);
+  auto *searchLayout = new QHBoxLayout();
+  searchLayout->setContentsMargins(10, 2, 10, 2);
+  searchLayout->addWidget(searchEdit_);
+  outerLayout->addLayout(searchLayout);
+  connect(searchEdit_, &QLineEdit::textChanged, this,
+          [this]() { buildContent(); });
+  // Enter places the best match without reaching for the mouse.
+  connect(searchEdit_, &QLineEdit::returnPressed, this, [this]() {
+    const QVector<ElementInfo> matches = visibleElements();
+    if (!searchEdit_->text().trimmed().isEmpty() && !matches.isEmpty())
+      emit elementSelected(matches.constFirst().id);
+  });
+
   // Scroll area
   scrollArea_ = new QScrollArea(outer);
   scrollArea_->setWidgetResizable(true);
@@ -691,7 +714,7 @@ ElementBankPanel::ElementBankPanel(QWidget *parent)
           &ElementBankPanel::switchDomain);
 
   // Build initial content
-  buildDomainContent(Domain::Architecture);
+  buildContent();
 
   // Theme
   connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this,
@@ -699,25 +722,69 @@ ElementBankPanel::ElementBankPanel(QWidget *parent)
   applyTheme();
 }
 
+bool ElementBankPanel::eventFilter(QObject *watched, QEvent *event) {
+  if (watched == searchEdit_ && !searchEdit_->text().isEmpty() &&
+      (event->type() == QEvent::ShortcutOverride ||
+       event->type() == QEvent::KeyPress) &&
+      static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape) {
+    if (event->type() == QEvent::KeyPress)
+      searchEdit_->clear();
+    event->accept();
+    return true;
+  }
+  return QDockWidget::eventFilter(watched, event);
+}
+
+QVector<ElementInfo> ElementBankPanel::visibleElements() const {
+  const QString query = searchEdit_->text().trimmed();
+  if (query.isEmpty())
+    return elementsForDomain(currentDomain_);
+
+  // Search both domains. Name matches come first so Enter picks what the
+  // user most likely typed.
+  QVector<ElementInfo> byName, other;
+  for (const ElementInfo &e : defaultElements()) {
+    if (e.label.startsWith(query, Qt::CaseInsensitive))
+      byName.append(e);
+    else if (e.label.contains(query, Qt::CaseInsensitive) ||
+             e.tooltip.contains(query, Qt::CaseInsensitive) ||
+             e.category.contains(query, Qt::CaseInsensitive))
+      other.append(e);
+  }
+  return byName + other;
+}
+
 void ElementBankPanel::switchDomain(int index) {
   Domain domain = (index == 0) ? Domain::Architecture : Domain::Electronics;
   if (domain == currentDomain_)
     return;
   currentDomain_ = domain;
-  buildDomainContent(domain);
+  if (searchEdit_->text().isEmpty())
+    buildContent();
+  else
+    searchEdit_->clear(); // rebuilds with the chosen domain
 }
 
-void ElementBankPanel::buildDomainContent(Domain domain) {
-  // Remove old content
+void ElementBankPanel::buildContent() {
+  // Remove old content, remembering which categories were folded away.
   while (contentLayout_->count()) {
     QLayoutItem *item = contentLayout_->takeAt(0);
-    if (item->widget())
+    if (auto *section = qobject_cast<CategorySection *>(item->widget())) {
+      if (section->isCollapsed())
+        collapsedCategories_.insert(section->title());
+      else
+        collapsedCategories_.remove(section->title());
+    }
+    if (item->widget()) {
+      item->widget()->hide();
       item->widget()->deleteLater();
+    }
     delete item;
   }
 
   // Group elements by category, preserving insertion order.
-  QVector<ElementInfo> all = elementsForDomain(domain);
+  const bool searching = !searchEdit_->text().trimmed().isEmpty();
+  const QVector<ElementInfo> all = visibleElements();
   QVector<QString> orderedCategories;
   QHash<QString, QVector<ElementInfo>> groups;
   for (const auto &e : all) {
@@ -730,7 +797,16 @@ void ElementBankPanel::buildDomainContent(Domain domain) {
     auto *section = new CategorySection(cat, groups[cat], contentWidget_);
     connect(section, &CategorySection::elementClicked, this,
             &ElementBankPanel::elementSelected);
+    // Search results are always shown unfolded.
+    if (!searching && collapsedCategories_.contains(cat))
+      section->setCollapsed(true);
     contentLayout_->addWidget(section);
+  }
+
+  if (all.isEmpty()) {
+    auto *none = new QLabel(tr("No matching elements"), contentWidget_);
+    none->setAlignment(Qt::AlignCenter);
+    contentLayout_->addWidget(none);
   }
 
   contentLayout_->addStretch();
@@ -752,6 +828,15 @@ void ElementBankPanel::applyTheme() {
   )")
                          .arg(bgStr);
   setStyleSheet(ss);
+
+  const SwitcherPalette field = switcherPalette();
+  searchEdit_->setStyleSheet(
+      QStringLiteral("QLineEdit { background-color: %1; color: %2; "
+                     "border: 1px solid %3; border-radius: 8px; "
+                     "padding: 5px 8px; }"
+                     "QLineEdit:focus { border-color: #f97316; }")
+          .arg(field.indicator.name(), field.textActive.name(),
+               (isDark() ? QColor("#2a3a4e") : field.border).name()));
 
   // Force repaint of all children
   update();

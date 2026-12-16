@@ -10,6 +10,12 @@ inline const QString ApplicationName = "FullScreenPencilDraw";
 /// QGraphicsItem::data() key marking a highlighter stroke, whose width and
 /// translucency follow different rules from a pen stroke.
 inline constexpr int HighlighterDataKey = 0x484c49; // "HLI"
+
+/** @brief Set on text written as the label of a line or arrow. */
+inline constexpr int LineLabelDataKey = 0x4c4c42; // "LLB"
+
+/** @brief A picture's own opacity (0-1), on top of its layer's. */
+inline constexpr int ItemOpacityDataKey = 0x4f5041; // "OPA"
 } // namespace AppConstants
 
 #endif // APP_CONSTANTS_H

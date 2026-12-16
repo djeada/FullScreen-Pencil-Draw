@@ -26,9 +26,15 @@ public:
   ~BrushStrokeItem() override;
 
   /**
-   * @brief Append a new point to the stroke.
+   * @brief Append a new point to the stroke, stamping the gap since the
+   *        previous one.
    */
   void addPoint(const QPointF &scenePoint);
+
+  /// Trim the spare room kept while drawing, so selection bounds hug the ink.
+  void finishStroke();
+  /// Repaint the stroke in another colour, keeping its coverage.
+  void setColor(const QColor &color);
 
   // Accessors used by project serialization and the Pixel Eraser.
   const BrushTip &tip() const { return tip_; }
@@ -50,6 +56,8 @@ public:
   void setImage(const QImage &image);
 
   QRectF boundingRect() const override;
+  /// The inked path, not the whole buffer rectangle.
+  QPainterPath shape() const override;
   void paint(QPainter *painter, const QStyleOptionGraphicsItem *option,
              QWidget *widget) override;
 
@@ -68,6 +76,7 @@ private:
   QImage tipImage_;
   QImage buffer_;
   QRectF bounds_;
+  mutable QPainterPath shape_; ///< cache for shape()
   static constexpr qreal MARGIN = 2.0;
 };
 

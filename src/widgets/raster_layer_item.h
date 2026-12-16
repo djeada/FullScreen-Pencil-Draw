@@ -15,6 +15,8 @@
 #include "../core/raster_surface.h"
 #include <QGraphicsItem>
 #include <QImage>
+#include <memory>
+#include <vector>
 
 class ItemStore;
 
@@ -96,5 +98,18 @@ private:
   QImage after_;
   QString description_;
 };
+
+/**
+ * @brief Composite pixel items that sit directly on top of each other in
+ * @p layer (as after merging two raster layers) into the lower one.
+ *
+ * The raster tools paint into one pixel item per layer, so without this new
+ * strokes would land underneath the merged pixels. The emptied items are
+ * parked in @p store for undo.
+ *
+ * @return the pixel edits made, for the caller's undo step.
+ */
+std::vector<std::unique_ptr<Action>> combineRasterItems(Layer &layer,
+                                                        ItemStore &store);
 
 #endif // RASTER_LAYER_ITEM_H

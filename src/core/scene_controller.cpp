@@ -3,6 +3,8 @@
  * @brief Implementation of the SceneController class.
  */
 #include "scene_controller.h"
+#include "../widgets/raster_layer_item.h"
+#include "../widgets/wire_item.h"
 #include "layer.h"
 #include <QCoreApplication>
 #include <QTimer>
@@ -140,7 +142,8 @@ int SceneController::scaleLayer(Layer *layer, qreal sx, qreal sy) {
   QList<QGraphicsItem *> validItems;
   for (const ItemId &id : layer->itemIds()) {
     QGraphicsItem *item = itemStore_->item(id);
-    if (item) {
+    // Objects locked individually (e.g. a background photo) stay put.
+    if (item && item->data(0).toString() != QLatin1String("locked")) {
       validItems.append(item);
     }
   }
@@ -152,13 +155,21 @@ int SceneController::scaleLayer(Layer *layer, qreal sx, qreal sy) {
   // Compute combined bounding rect of all items
   QRectF bounds;
   for (QGraphicsItem *item : validItems) {
-    bounds =
-        bounds.united(item->mapToScene(item->boundingRect()).boundingRect());
+    QRectF local = item->boundingRect();
+    // A raster layer's bounds are whole tiles; centre on the painted pixels.
+    if (item->type() == RasterLayerItem::Type)
+      local = QRectF(
+          static_cast<RasterLayerItem *>(item)->surface().opaqueBounds());
+    bounds = bounds.united(item->mapToScene(local).boundingRect());
   }
   QPointF center = bounds.center();
 
   // Scale each item around the common center
   for (QGraphicsItem *item : validItems) {
+    // Wires are routed from their pins and follow the scaled elements;
+    // transforming them as well would pull them off the pins.
+    if (item->type() == WireItem::Type)
+      continue;
     // Compose a scale about the common centre onto the item's full scene
     // mapping (transform, then pos) and keep pos: pre-multiplying the scale
     // into transform() left its translation unscaled, so items that had
