@@ -8,7 +8,9 @@
 #include <QGraphicsView>
 #include <QInputDialog>
 #include <QPainter>
+#include <QPainterPathStroker>
 #include <QPointer>
+#include <QTextBoundaryFinder>
 #include <QtMath>
 
 TextOnPathItem::TextOnPathItem(QGraphicsItem *parent)
@@ -19,6 +21,22 @@ TextOnPathItem::TextOnPathItem(QGraphicsItem *parent)
 TextOnPathItem::~TextOnPathItem() = default;
 
 QRectF TextOnPathItem::boundingRect() const { return cachedBounds_; }
+
+QPainterPath TextOnPathItem::shape() const {
+  // Only the band of lettering is clickable and erasable. The default (the
+  // whole bounding box) swallowed clicks and eraser strokes over the empty
+  // canvas inside a curve.
+  QPainterPath line = path_;
+  const QList<GlyphPlacement> glyphs = glyphPlacements();
+  qreal textLength = 0.0;
+  for (const GlyphPlacement &g : glyphs)
+    textLength += g.width;
+  if (!glyphs.isEmpty() && textLength > path_.length())
+    line.lineTo(glyphs.constLast().position);
+  QPainterPathStroker stroker;
+  stroker.setWidth(QFontMetricsF(font_).height() * 1.2);
+  return stroker.createStroke(line);
+}
 
 void TextOnPathItem::paint(QPainter *painter,
                            const QStyleOptionGraphicsItem * /*option*/,
@@ -33,8 +51,7 @@ void TextOnPathItem::paint(QPainter *painter,
     painter->save();
     painter->translate(g.position);
     painter->rotate(-g.angle);
-    painter->drawText(QPointF(-g.width / 2.0, fm.ascent() / 2.0),
-                      QString(g.character));
+    painter->drawText(QPointF(-g.width / 2.0, fm.ascent() / 2.0), g.character);
     painter->restore();
   }
 }
@@ -46,17 +63,27 @@ QList<TextOnPathItem::GlyphPlacement> TextOnPathItem::glyphPlacements() const {
   const QFontMetricsF fm(font_);
   const qreal totalLen = path_.length();
   qreal pos = 0.0;
-  for (const QChar ch : text_) {
-    const qreal charWidth = fm.horizontalAdvance(ch);
+  // Walk graphemes, not UTF-16 units: emoji and accented letters are made
+  // of several and came out as garbage boxes when split.
+  QTextBoundaryFinder finder(QTextBoundaryFinder::Grapheme, text_);
+  for (qsizetype start = 0, end = finder.toNextBoundary(); end != -1;
+       start = end, end = finder.toNextBoundary()) {
+    const QString character = text_.mid(start, end - start);
+    const qreal charWidth = fm.horizontalAdvance(character);
     const qreal mid = pos + charWidth / 2.0;
-    if (mid > totalLen)
-      break; // the rest of the text does not fit on the path
     // pointAtPercent() takes a curve *parameter*, not a length fraction; on
     // curved paths the two differ a lot and letters piled up or spread
     // out. Convert the arc length explicitly.
-    const qreal pct = path_.percentAtLength(mid);
-    glyphs.append(
-        {ch, path_.pointAtPercent(pct), path_.angleAtPercent(pct), charWidth});
+    const qreal pct = path_.percentAtLength(qMin(mid, totalLen));
+    QPointF position = path_.pointAtPercent(pct);
+    const qreal angle = path_.angleAtPercent(pct);
+    if (mid > totalLen) {
+      // Text longer than the path carries straight on past its end rather
+      // than silently disappearing.
+      const qreal radians = qDegreesToRadians(angle);
+      position += QPointF(qCos(radians), -qSin(radians)) * (mid - totalLen);
+    }
+    glyphs.append({character, position, angle, charWidth});
     pos += charWidth;
   }
   return glyphs;
@@ -120,7 +147,9 @@ void TextOnPathItem::rebuildLayout() {
 
   QFontMetricsF fm(font_);
   qreal margin = fm.height();
-  cachedBounds_ =
-      path_.boundingRect().adjusted(-margin, -margin, margin, margin);
+  QRectF bounds = path_.boundingRect();
+  for (const GlyphPlacement &g : glyphPlacements())
+    bounds |= QRectF(g.position, QSizeF(0.1, 0.1)); // overflowing letters
+  cachedBounds_ = bounds.adjusted(-margin, -margin, margin, margin);
   update();
 }

@@ -8,6 +8,7 @@
 
 #include <QDebug>
 #include <QPainter>
+#include <QPdfDocumentRenderOptions>
 #include <algorithm>
 
 // --- PdfPageCache Implementation ---
@@ -138,36 +139,42 @@ PdfDocument::PdfDocument(QObject *parent)
 
 PdfDocument::~PdfDocument() { close(); }
 
-bool PdfDocument::load(const QString &filePath) {
+bool PdfDocument::load(const QString &filePath, const QString &password) {
   close();
   filePath_ = filePath;
   setStatus(Status::Loading);
 
+  // QPdfDocument::close() forgets the password, so set it on every load.
+  if (!password.isEmpty()) {
+    document_->setPassword(password);
+  }
   auto error = document_->load(filePath);
   if (error != QPdfDocument::Error::None) {
     // Make sure document is closed on error
     document_->close();
-
-    switch (error) {
-    case QPdfDocument::Error::FileNotFound:
-      errorMessage_ = tr("File not found: %1").arg(filePath);
-      break;
-    case QPdfDocument::Error::InvalidFileFormat:
-      errorMessage_ = tr("Invalid PDF file format");
-      break;
-    case QPdfDocument::Error::UnsupportedSecurityScheme:
-      errorMessage_ = tr("Unsupported security scheme (encrypted PDF)");
-      break;
-    default:
-      errorMessage_ = tr("Unknown error loading PDF");
-      break;
-    }
+    errorMessage_ = errorText(error, filePath);
     setStatus(Status::Error);
     emit errorOccurred(errorMessage_);
     return false;
   }
 
   return true;
+}
+
+QString PdfDocument::errorText(QPdfDocument::Error error,
+                               const QString &filePath) {
+  switch (error) {
+  case QPdfDocument::Error::FileNotFound:
+    return tr("File not found: %1").arg(filePath);
+  case QPdfDocument::Error::InvalidFileFormat:
+    return tr("Invalid PDF file format");
+  case QPdfDocument::Error::IncorrectPassword:
+    return tr("The PDF is password protected");
+  case QPdfDocument::Error::UnsupportedSecurityScheme:
+    return tr("Unsupported security scheme (encrypted PDF)");
+  default:
+    return tr("Unknown error loading PDF");
+  }
 }
 
 void PdfDocument::close() {
@@ -218,8 +225,11 @@ QImage PdfDocument::renderPage(int pageIndex, int dpi, bool inverted) {
   QSize imageSize(static_cast<int>(pageSizePoints.width() * scale),
                   static_cast<int>(pageSizePoints.height() * scale));
 
-  // Render the page
-  QImage image = document_->render(pageIndex, imageSize);
+  // Render the page, including the annotations already stored in the file
+  // (highlights, comments, stamps), which are off by default.
+  QPdfDocumentRenderOptions options;
+  options.setRenderFlags(QPdfDocumentRenderOptions::RenderFlag::Annotations);
+  QImage image = document_->render(pageIndex, imageSize, options);
 
   if (image.isNull()) {
     return QImage();

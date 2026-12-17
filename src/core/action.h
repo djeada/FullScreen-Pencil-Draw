@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "item_id.h"
+#include "layer.h"
 
 class ItemStore;
 
@@ -277,7 +278,39 @@ private:
 
 class QGraphicsItemGroup;
 
-class LayerManager;
+/**
+ * @brief Undo step for an edit of the layer stack: adding, deleting,
+ * duplicating, merging, flattening or reordering layers, and moving objects
+ * between them.
+ *
+ * Create it after the edit, from the captureState() taken before and after.
+ * Items the edit created or deleted (they are in only one of the two states)
+ * are parked in the ItemStore and brought back as needed; the edit must
+ * have deleted them with keepForUndo set.
+ */
+class LayerStackAction : public Action {
+public:
+  LayerStackAction(QString description, LayerManager *layers, ItemStore *store,
+                   LayerStackState before, LayerStackState after);
+
+  void undo() override { apply(before_, after_); }
+  void redo() override { apply(after_, before_); }
+  QString description() const override { return description_; }
+  void collectReferencedItems(QVector<ItemId> &out) const override;
+  /// Includes the parked items.
+  std::size_t memoryCost() const override { return memoryCost_; }
+
+private:
+  void apply(const LayerStackState &target, const LayerStackState &current);
+  void updateMemoryCost();
+
+  QString description_;
+  QPointer<LayerManager> layers_;
+  QPointer<ItemStore> store_;
+  LayerStackState before_;
+  LayerStackState after_;
+  std::size_t memoryCost_ = kBaseActionCost;
+};
 
 /**
  * @brief Action for reordering an item's z-position within its layer.
@@ -327,6 +360,8 @@ private:
   QList<ItemId> itemIds_;
   ItemStore *itemStore_;
   QList<QPointF> originalPositions_;
+  /// Where each item sat in its layer before grouping (-1: unknown).
+  QList<int> originalIndices_;
   ItemCallback onAdd_;
   ItemCallback onRemove_;
 };
@@ -357,6 +392,8 @@ private:
   QList<ItemId> itemIds_;
   ItemStore *itemStore_;
   QPointF groupPosition_;
+  /// Where the group sat in its layer before ungrouping (-1: unknown).
+  int groupIndex_ = -1;
   ItemCallback onAdd_;
   ItemCallback onRemove_;
 };

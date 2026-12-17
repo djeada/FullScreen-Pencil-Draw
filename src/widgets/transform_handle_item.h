@@ -13,6 +13,7 @@
 #include <QGraphicsSceneHoverEvent>
 #include <QGraphicsSceneMouseEvent>
 #include <QPen>
+#include <QVariant>
 
 #include "../core/item_id.h"
 
@@ -42,6 +43,10 @@ enum class HandleType {
  * - 8 resize handles at corners and edges
  * - A rotation handle above the selection
  * - Visual feedback during transforms
+ *
+ * Corner drags keep the proportions of pictures, writing and diagram symbols
+ * and resize plain shapes freely; Shift does the opposite. Shift while
+ * rotating snaps to 15 degree steps.
  */
 class TransformHandleItem : public QGraphicsObject {
   Q_OBJECT
@@ -56,6 +61,18 @@ public:
    */
   static void scaleInScene(QGraphicsItem *item, qreal sx, qreal sy,
                            const QPointF &anchor);
+
+  /// The geometry of a plain shape, line or arrow, which resizing changes in
+  /// place of its transform (that would thicken its outline too). Invalid
+  /// for anything else.
+  static QVariant geometryOf(QGraphicsItem *item);
+  static void setGeometry(QGraphicsItem *item, const QVariant &geometry);
+
+  /// True for the one box around several selected objects.
+  bool isForSelection() const { return ofSelection_; }
+
+  /// The box the handles sit on, in scene coordinates.
+  QRectF targetRect() const { return targetBoundsInScene(); }
 
   // Custom type for qgraphicsitem_cast
   enum { Type = UserType + 100 };
@@ -132,6 +149,12 @@ signals:
   void resizeApplied(qreal scaleX, qreal scaleY, const QPointF &anchor);
 
   /**
+   * @brief Emitted before each step of a resize: put the objects back as they
+   * were grabbed. The scales that follow are measured from there.
+   */
+  void resizeRestarted();
+
+  /**
    * @brief Emitted during rotation to allow syncing other selected items
    * @param angleDelta Rotation angle in degrees
    * @param center Center of rotation in scene coordinates
@@ -183,7 +206,9 @@ private:
   bool isTransforming_;
   HandleType activeHandle_;
   QPointF lastMousePos_;
+  QPointF pressPos_;
   QPointF transformOrigin_;
+  qreal appliedRotation_ = 0.0; ///< clockwise degrees since the press
 
   // Pre-transform state for undo
   QTransform originalTransform_;
@@ -193,6 +218,7 @@ private:
   // Original item flags to restore after transform
   bool wasMovable_;
   bool wasSelectable_;
+  bool ofSelection_ = false;
 
   // Cached bounds for detecting target item movement
   mutable QRectF cachedTargetBounds_;
@@ -208,8 +234,10 @@ private:
   QRectF handleRect(HandleType type) const;
   QCursor cursorForHandle(HandleType type) const;
   /// @return false if the step was rejected (e.g. below minimum size).
-  bool applyResize(const QPointF &mousePos);
-  void applyRotation(const QPointF &mousePos);
+  bool applyResize(const QPointF &mousePos, Qt::KeyboardModifiers modifiers);
+  void applyRotation(const QPointF &mousePos, Qt::KeyboardModifiers modifiers);
+  /// Whether a corner drag keeps proportions when Shift is not held.
+  bool keepsAspectByDefault() const;
   QRectF targetBoundsInScene() const;
   void ensureSceneEventFilter();
 

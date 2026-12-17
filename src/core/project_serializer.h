@@ -40,6 +40,9 @@ struct ProjectSaveOptions {
   bool allowRasterFallback = false;
   /// The opened base image that sits outside every layer (optional).
   const QGraphicsPixmapItem *backgroundImage = nullptr;
+  /// The canvas rectangle is a page of a chosen size (an opened image, a
+  /// resized canvas), not just the room there is to draw in.
+  bool pageFixed = false;
 };
 
 struct ProjectSaveStatus {
@@ -57,6 +60,7 @@ struct ProjectLoadExtras {
   QPointF backgroundImagePos;
   qreal backgroundImageZ = -1000;
   bool backgroundImageVisible = true;
+  bool pageFixed = false; ///< see ProjectSaveOptions::pageFixed
   /// Non-fatal problems found while loading, to show to the user.
   QStringList warnings;
 };

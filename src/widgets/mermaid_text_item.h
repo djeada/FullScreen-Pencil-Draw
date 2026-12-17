@@ -164,6 +164,8 @@ private:
   // Inline editing widgets
   QGraphicsProxyWidget *proxyWidget_;
   MermaidTextEdit *textEdit_;
+  /// Take the editor out of the scene and dispose of it.
+  void closeEditor();
 
 #ifdef HAVE_QT_WEBENGINE
   // Mermaid async rendering

@@ -3,6 +3,7 @@
  * @brief Implementation of the ItemStore class.
  */
 #include "item_store.h"
+#include "scene_utils.h"
 #include <QCoreApplication>
 #include <QList>
 #include <QSet>
@@ -133,6 +134,11 @@ QGraphicsItem *ItemStore::item(const ItemId &id) const {
   return nullptr;
 }
 
+QGraphicsItem *ItemStore::parkedItem(const ItemId &id) const {
+  auto it = snapshotItems_.find(id);
+  return it == snapshotItems_.end() ? nullptr : it->second;
+}
+
 bool ItemStore::contains(const ItemId &id) const {
   return id.isValid() && items_.find(id) != items_.end();
 }
@@ -256,7 +262,7 @@ bool ItemStore::restoreItem(const ItemId &id) {
 
   // Add back to scene
   if (scene_ && !item->scene()) {
-    scene_->addItem(item);
+    addToScene(scene_, item);
   }
 
   // Re-register any descendants that were stored as snapshots

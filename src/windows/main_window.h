@@ -37,14 +37,20 @@ public:
   /// Open a project, image, SVG or (when built in) PDF given on the command
   /// line or by a file-manager "Open with".
   void openPath(const QString &path);
+  /// Show full screen, or maximized if the user last left full screen.
+  void showAtStartup();
 
 protected:
   void closeEvent(QCloseEvent *event) override;
   void keyPressEvent(QKeyEvent *event) override;
   void showEvent(QShowEvent *event) override;
+  /// Keeps the tool keys working when a list or drop-down has the keyboard.
+  bool eventFilter(QObject *watched, QEvent *event) override;
 
 private slots:
   void onHistorySettings();
+  void onSave();
+  void toggleFullScreen();
   void onBrushSizeChanged(int size);
   void onColorChanged(const QColor &color);
   void onZoomChanged(double zoom);
@@ -68,6 +74,8 @@ private slots:
   void onZoomReset();
   void onToggleTheme();
   void onRecentFilesChanged();
+  /// File > Open: images, projects, SVG and PDF alike, routed by openPath().
+  void onOpenFile();
   void openRecentFile();
   void onAutoSavePerformed(const QString &path);
 
@@ -91,7 +99,21 @@ private:
   void markOwnerDirty(const void *owner);
   void commitGesturesBeforeHistory();
   bool pdfIsActive() const;
+  /// A mouse gesture is running on the canvas or the PDF.
+  bool dragInProgress() const;
   enum class ActiveSurface { Canvas, Pdf };
+  /// Show the ink colour of the surface being drawn on in the tool panel.
+  void syncColorDisplay();
+#ifdef HAVE_QT_PDF
+  /// Nothing has been drawn or opened on the canvas.
+  bool canvasIsEmpty() const;
+  /// Give the canvas @p share of the width beside the PDF (0 hides it).
+  void setCanvasShare(double share);
+  /// Bring a canvas hidden beside the PDF back into view.
+  void revealCanvas();
+  /// Explain what exporting does to a PDF's text; false means "cancel".
+  bool confirmPictureExport();
+#endif
 
   Canvas *_canvas;
   ToolPanel *_toolPanel;
@@ -100,6 +122,11 @@ private:
   AutoSaveManager *_autoSaveManager;
   QLabel *_statusLabel;
   QLabel *_measurementLabel;
+  QLabel *_documentStatusLabel = nullptr;
+  QLabel *_toolStatusLabel = nullptr;
+  QLabel *_positionStatusLabel = nullptr;
+  QLabel *_zoomStatusLabel = nullptr;
+  QAction *_fullScreenAction = nullptr;
   QMenu *_recentFilesMenu;
   QAction *_snapToGridAction;
   QAction *_snapToObjectAction;
@@ -153,6 +180,8 @@ private:
   void setupMenuBar();
   void setupAutoSave();
   void setupSideTabBars();
+  void saveWindowLayout();
+  void restoreWindowLayout();
   void updateRecentFilesMenu();
   void applyTheme();
   void performUndo();

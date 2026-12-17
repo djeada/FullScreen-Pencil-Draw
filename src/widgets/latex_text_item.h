@@ -14,7 +14,9 @@
 #include <QGraphicsProxyWidget>
 #include <QGraphicsSceneMouseEvent>
 #include <QPainter>
+#include <QTextDocument>
 #include <QTextEdit>
+#include <memory>
 
 class QFocusEvent;
 
@@ -27,6 +29,9 @@ class LatexTextEdit : public QTextEdit {
 public:
   explicit LatexTextEdit(QWidget *parent = nullptr);
 
+  /// Type in the font the item will render with.
+  void setItemFont(const QFont &font);
+
 signals:
   void editingFinished();
   void editingCancelled();
@@ -34,6 +39,9 @@ signals:
 protected:
   void focusOutEvent(QFocusEvent *event) override;
   void keyPressEvent(QKeyEvent *event) override;
+
+private:
+  QString baseStyleSheet_;
 };
 
 /**
@@ -81,6 +89,14 @@ public:
   QString text() const { return text_; }
 
   /**
+   * @brief Middle of the text as drawn, in item coordinates. (The content is
+   * painted inset by the padding, off the middle of boundingRect().)
+   */
+  QPointF visibleCentre() const {
+    return contentRect_.center() + QPointF(PADDING, PADDING);
+  }
+
+  /**
    * @brief Set the text content.
    * @param text The new text content
    */
@@ -109,6 +125,11 @@ public:
    * @param font The new font
    */
   void setFont(const QFont &font);
+
+  /// Break lines longer than @p width at spaces and centre them, as a label
+  /// inside a shape does. 0: lines are kept as typed. Formulas don't wrap.
+  void setWrapWidth(qreal width);
+  qreal wrapWidth() const { return wrapWidth_; }
 
   /**
    * @brief Keep a point of the item fixed through the next re-layout.
@@ -181,12 +202,12 @@ private:
    */
   void renderContent();
 
-  /**
-   * @brief Parse LaTeX expressions and convert to rendered format.
-   * @param text The text to parse
-   * @return The rendered pixmap
-   */
-  QPixmap renderLatex(const QString &text);
+  /// Lay the text out as rich text (math approximated with Unicode), for
+  /// everything KaTeX does not render.
+  void layoutDocument();
+  void drawDocument(QPainter *painter) const;
+  /// Fit the inline editor to what has been typed.
+  void resizeEditor();
 
   /**
    * @brief Convert a LaTeX expression to Unicode/HTML representation.
@@ -195,17 +216,13 @@ private:
    */
   QString latexToHtml(const QString &latex);
 
-  /**
-   * @brief Convert basic LaTeX commands to Unicode.
-   * @param latex The LaTeX command
-   * @return Unicode string
-   */
-  QString latexCommandToUnicode(const QString &latex);
-
   QString text_;
   QColor textColor_;
   QFont font_;
-  QPixmap renderedContent_;
+  qreal wrapWidth_ = 0;
+  QPixmap renderedContent_; // KaTeX result; null while fallbackDoc_ is used
+  std::unique_ptr<QTextDocument> fallbackDoc_;
+  bool documentHasMath_ = false;
   qreal renderedPointSize_ = 0; // KaTeX font size of renderedContent_ (0: n/a)
   QRectF contentRect_;
   bool isEditing_;
@@ -213,6 +230,8 @@ private:
   // Inline editing widgets
   QGraphicsProxyWidget *proxyWidget_;
   LatexTextEdit *textEdit_;
+  /// Take the editor out of the scene and dispose of it.
+  void closeEditor();
 
 #ifdef HAVE_QT_WEBENGINE
   // KaTeX async rendering
@@ -231,8 +250,6 @@ private:
   static constexpr int MIN_WIDTH = 120;
   static constexpr int MIN_HEIGHT = 28;
   static constexpr int PADDING = 10;
-  static constexpr int EDIT_MIN_WIDTH = 280;
-  static constexpr int EDIT_MIN_HEIGHT = 70;
 };
 
 #endif // LATEX_TEXT_ITEM_H

@@ -41,8 +41,9 @@ public:
    * @brief Update the match count display
    * @param current Current match index (1-based), 0 if no matches
    * @param total Total number of matches
+   * @param searching Pages are still being searched (no verdict yet)
    */
-  void setMatchInfo(int current, int total);
+  void setMatchInfo(int current, int total, bool searching = false);
 
   /**
    * @brief Get the current search text

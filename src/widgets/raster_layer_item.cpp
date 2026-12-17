@@ -4,6 +4,7 @@
  */
 #include "raster_layer_item.h"
 #include "../core/item_store.h"
+#include "../core/layer.h"
 #include "brush_stroke_item.h"
 #include <QGraphicsPixmapItem>
 #include <QPainter>
@@ -210,4 +211,39 @@ void PixelEditAction::apply(bool forward) {
     return;
   }
   setItemImage(item, forward ? after_ : before_);
+}
+
+std::vector<std::unique_ptr<Action>> combineRasterItems(Layer &layer,
+                                                        ItemStore &store) {
+  std::vector<std::unique_ptr<Action>> edits;
+  int i = 1;
+  while (i < layer.itemCount()) {
+    const ItemId upperId = layer.itemIds().at(i);
+    const ItemId lowerId = layer.itemIds().at(i - 1);
+    auto *upper = dynamic_cast<RasterLayerItem *>(store.item(upperId));
+    auto *lower = dynamic_cast<RasterLayerItem *>(store.item(lowerId));
+    if (!upper || !lower) {
+      ++i;
+      continue;
+    }
+    const QTransform toLower = upper->itemTransform(lower);
+    lower->surface().beginEdit();
+    for (const RasterTileKey &key : upper->surface().tileKeys()) {
+      const QRect area =
+          toLower.mapRect(QRectF(RasterSurface::tileRect(key))).toAlignedRect();
+      lower->surface().paint(area, [&](QPainter &p) {
+        p.setTransform(toLower, true);
+        p.drawImage(RasterSurface::tileRect(key).topLeft(),
+                    upper->surface().tile(key));
+      });
+    }
+    RasterTileDiff diff = lower->surface().endEdit();
+    lower->surfaceChanged();
+    if (!diff.isEmpty())
+      edits.push_back(std::make_unique<PixelEditAction>(
+          lowerId, &store, std::move(diff), QStringLiteral("Merge Pixels")));
+    layer.removeItem(upperId);
+    store.scheduleDelete(upperId, true);
+  }
+  return edits;
 }

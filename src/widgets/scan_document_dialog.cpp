@@ -24,7 +24,7 @@ ScanDocumentDialog::ScanDocumentDialog(bool hasSelection, QWidget *parent)
   QGroupBox *targetGroup = new QGroupBox("Apply To", this);
   QHBoxLayout *targetLayout = new QHBoxLayout(targetGroup);
   targetCombo_ = new QComboBox(this);
-  targetCombo_->addItem("Selected Element", SelectedElement);
+  targetCombo_->addItem("The Picture", SelectedElement);
   targetCombo_->addItem("Whole Canvas", WholeCanvas);
   if (!hasSelection)
     targetCombo_->setCurrentIndex(1);

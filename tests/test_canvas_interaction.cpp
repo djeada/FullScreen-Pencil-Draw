@@ -7,9 +7,11 @@
 #include "../src/core/document_exporter.h"
 #include "../src/core/fill_utils.h"
 #include "../src/core/item_store.h"
+#include "../src/core/layer.h"
 #include "../src/core/project_serializer.h"
 #include "../src/core/raster_surface.h"
 #include "../src/core/recovery_store.h"
+#include "../src/widgets/brush_stroke_item.h"
 #include "../src/widgets/canvas.h"
 #include "../src/widgets/electronics_elements.h"
 #include "../src/widgets/element_factory.h"
@@ -30,6 +32,8 @@
 #include <QClipboard>
 #include <QComboBox>
 #include <QGraphicsEllipseItem>
+#include <QGraphicsItemGroup>
+#include <QGraphicsLineItem>
 #include <QGraphicsPathItem>
 #include <QGraphicsPixmapItem>
 #include <QGraphicsPolygonItem>
@@ -1249,7 +1253,7 @@ private slots:
   }
 
 #ifdef HAVE_QT_PDF
-  void pdfOpensAtActualSizeAndSaysSo() {
+  void pdfZoomIsRelativeToActualSize() {
     QTemporaryDir dir;
     const QString pdfPath = dir.filePath("page.pdf");
     {
@@ -1935,6 +1939,737 @@ private slots:
       wheel(slider);
       QCOMPARE(slider->value(), before);
     }
+  }
+
+  void bringToFrontKeepsSelectionOrder() {
+    Canvas canvas;
+    showCanvas(canvas);
+    auto *a = addBox(canvas, QPointF(100, 100));
+    auto *b = addBox(canvas, QPointF(120, 120));
+    auto *c = addBox(canvas, QPointF(140, 140));
+    canvas.setShape("Selection");
+    a->setSelected(true);
+    c->setSelected(true);
+    canvas.bringToFront();
+    QVERIFY(a->zValue() > b->zValue());
+    QVERIFY(c->zValue() > a->zValue());
+  }
+
+  void sendToBackKeepsSelectionOrder() {
+    Canvas canvas;
+    showCanvas(canvas);
+    auto *a = addBox(canvas, QPointF(100, 100));
+    auto *b = addBox(canvas, QPointF(120, 120));
+    auto *c = addBox(canvas, QPointF(140, 140));
+    canvas.setShape("Selection");
+    a->setSelected(true);
+    c->setSelected(true);
+    canvas.sendToBack();
+    QVERIFY(c->zValue() < b->zValue());
+    QVERIFY(a->zValue() < c->zValue());
+  }
+
+  void duplicateKeepsStackingOrder() {
+    Canvas canvas;
+    showCanvas(canvas);
+    QList<QGraphicsRectItem *> boxes;
+    for (int i = 0; i < 8; ++i) {
+      auto *box = addBox(canvas, QPointF(100 + i * 10, 100));
+      box->setData(5, i);
+      boxes << box;
+    }
+    canvas.setShape("Selection");
+    canvas.selectAll();
+    canvas.duplicateSelectedItems();
+    QList<QGraphicsItem *> copies = canvas.scene()->selectedItems();
+    QCOMPARE(copies.size(), 8);
+    std::sort(copies.begin(), copies.end(),
+              [](auto *x, auto *y) { return x->zValue() < y->zValue(); });
+    for (int i = 1; i < copies.size(); ++i)
+      QVERIFY(copies.at(i)->pos().x() > copies.at(i - 1)->pos().x());
+  }
+
+  void fastEraserSweepSkipsNothing() {
+    Canvas canvas;
+    showCanvas(canvas);
+    auto *box = addBox(canvas, QPointF(200, 200));
+    canvas.setEraserTool();
+    press(canvas, QPointF(100, 240));
+    holdMove(canvas, QPointF(500, 240));
+    release(canvas, QPointF(500, 240));
+    QVERIFY(!inScene(canvas, box));
+  }
+
+  void lostReleaseStillRecordsMove() {
+    Canvas canvas;
+    showCanvas(canvas);
+    auto *box = addBox(canvas, QPointF(100, 100));
+    canvas.setShape("Selection");
+    press(canvas, QPointF(140, 140));
+    holdMove(canvas, QPointF(340, 140));
+    QTest::mouseMove(canvas.viewport(), canvas.mapFromScene(QPointF(350, 150)));
+    press(canvas, QPointF(600, 500));
+    release(canvas, QPointF(600, 500));
+    canvas.undoLastAction();
+    QCOMPARE(box->pos(), QPointF(100, 100));
+  }
+
+  void lostReleaseStillKeepsStroke() {
+    Canvas canvas;
+    showCanvas(canvas);
+    canvas.setPenTool();
+    press(canvas, QPointF(100, 100));
+    holdMove(canvas, QPointF(150, 120));
+    holdMove(canvas, QPointF(200, 140));
+    QMouseEvent move(QEvent::MouseMove, QPointF(300, 300), QPointF(300, 300),
+                     Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(canvas.viewport(), &move);
+    dragScene(canvas, QPointF(400, 100), QPointF(500, 140));
+    QCOMPARE(countItems<QGraphicsPathItem>(canvas.scene()), 2);
+  }
+
+  void eraserRingStaysCentredOnResize() {
+    Canvas canvas;
+    showCanvas(canvas);
+    canvas.setEraserTool();
+    QTest::mouseMove(canvas.viewport(), canvas.mapFromScene(QPointF(300, 300)));
+    QGraphicsEllipseItem *preview = nullptr;
+    for (auto *item : canvas.scene()->items())
+      if (auto *e = dynamic_cast<QGraphicsEllipseItem *>(item))
+        if (e->isVisible())
+          preview = e;
+    QVERIFY(preview);
+    const QPointF before = preview->rect().center();
+    canvas.increaseBrushSize();
+    canvas.increaseBrushSize();
+    canvas.increaseBrushSize();
+    QCOMPARE(preview->rect().center(), before);
+  }
+
+  void brushTipIsUsedByPen() {
+    Canvas canvas;
+    showCanvas(canvas);
+    BrushTip tip;
+    tip.setShape(BrushTipShape::Chisel);
+    canvas.setBrushTip(tip);
+    canvas.setPenTool();
+    dragScene(canvas, QPointF(100, 100), QPointF(300, 200));
+    QCOMPARE(countItems<BrushStrokeItem>(canvas.scene()), 1);
+  }
+
+  void emptiedTextIsRemovedUndoably() {
+    Canvas canvas;
+    showCanvas(canvas);
+    canvas.setTextTool();
+    press(canvas, QPointF(200, 200));
+    release(canvas, QPointF(200, 200));
+    auto *text = findItem<LatexTextItem>(canvas.scene());
+    QVERIFY(text);
+    auto *proxy = findItem<QGraphicsProxyWidget>(canvas.scene());
+    QVERIFY(proxy);
+    proxy->widget()->setProperty("plainText", QString("hello"));
+    canvas.finishInlineEditing();
+    press(canvas, QPointF(205, 205));
+    release(canvas, QPointF(205, 205));
+    QVERIFY(text->isEditing());
+    QApplication::processEvents(); // the first editor is gone
+    proxy = findItem<QGraphicsProxyWidget>(canvas.scene());
+    QVERIFY(proxy);
+    proxy->widget()->setProperty("plainText", QString());
+    canvas.finishInlineEditing();
+    QApplication::processEvents();
+    QCOMPARE(countItems<LatexTextItem>(canvas.scene()), 0);
+    canvas.undoLastAction();
+    QCOMPARE(countItems<LatexTextItem>(canvas.scene()), 1);
+    QCOMPARE(findItem<LatexTextItem>(canvas.scene())->text(), QString("hello"));
+  }
+
+  void textStaysInOneLayer() {
+    Canvas canvas;
+    showCanvas(canvas);
+    canvas.setTextTool();
+    press(canvas, QPointF(200, 200));
+    release(canvas, QPointF(200, 200));
+    auto *text = findItem<LatexTextItem>(canvas.scene());
+    QVERIFY(text);
+    auto *proxy = findItem<QGraphicsProxyWidget>(canvas.scene());
+    QVERIFY(proxy);
+    proxy->widget()->setProperty("plainText", QString("hi"));
+    canvas.layerManager()->createLayer("Two");
+    canvas.layerManager()->setActiveLayer(1);
+    canvas.finishInlineEditing();
+    QApplication::processEvents();
+    int holders = 0;
+    for (int i = 0; i < canvas.layerManager()->layerCount(); ++i)
+      holders += canvas.layerManager()->layer(i)->items().count(text);
+    QCOMPARE(holders, 1);
+  }
+
+  void shiftAppliesWithoutMovingPointer() {
+    Canvas canvas;
+    showCanvas(canvas);
+    canvas.setShape("Rectangle");
+    press(canvas, QPointF(100, 100));
+    holdMove(canvas, QPointF(200, 150));
+    QTest::keyPress(&canvas, Qt::Key_Shift, Qt::ShiftModifier);
+    auto *rect = findItem<QGraphicsRectItem>(canvas.scene());
+    QVERIFY(rect);
+    QCOMPARE(rect->rect().width(), rect->rect().height());
+  }
+
+  void grabbingBesideObjectMovesSelection() {
+    Canvas canvas;
+    showCanvas(canvas);
+    auto *a = addBox(canvas, QPointF(100, 100));
+    auto *b = addBox(canvas, QPointF(300, 100));
+    canvas.setShape("Selection");
+    a->setSelected(true);
+    b->setSelected(true);
+    dragScene(canvas, QPointF(94, 120), QPointF(94, 220));
+    QCOMPARE(a->pos().y(), 200.0);
+    QCOMPARE(b->pos().y(), 200.0);
+  }
+
+  void deleteDuringDragKeepsMoveHistory() {
+    Canvas canvas;
+    showCanvas(canvas);
+    auto *box = addBox(canvas, QPointF(100, 100));
+    canvas.setShape("Selection");
+    press(canvas, QPointF(140, 140));
+    holdMove(canvas, QPointF(340, 140));
+    canvas.deleteSelectedItems();
+    release(canvas, QPointF(340, 140));
+    canvas.undoLastAction();
+    QVERIFY(inScene(canvas, box));
+    canvas.undoLastAction();
+    QCOMPARE(box->pos(), QPointF(100, 100));
+  }
+
+  void snapToGridWorksZoomedIn() {
+    Canvas canvas;
+    showCanvas(canvas);
+    canvas.toggleSnapToGrid();
+    for (int i = 0; i < 8; ++i)
+      canvas.zoomIn();
+    canvas.centerOn(150, 150);
+    canvas.setShape("Rectangle");
+    dragScene(canvas, QPointF(108, 108), QPointF(171, 171));
+    auto *rect = findItem<QGraphicsRectItem>(canvas.scene());
+    QVERIFY(rect);
+    QCOMPARE(rect->rect(), QRectF(100, 100, 80, 80));
+  }
+
+  void snappedDuplicateKeepsLayout() {
+    Canvas canvas;
+    showCanvas(canvas);
+    auto *a = addBox(canvas, QPointF(103, 100));
+    auto *b = addBox(canvas, QPointF(212, 100));
+    canvas.toggleSnapToGrid();
+    canvas.setShape("Selection");
+    a->setSelected(true);
+    b->setSelected(true);
+    canvas.duplicateSelectedItems();
+    auto copies = canvas.scene()->selectedItems();
+    QCOMPARE(copies.size(), 2);
+    QCOMPARE(qAbs(copies.at(0)->pos().x() - copies.at(1)->pos().x()), 109.0);
+  }
+
+  void dragBesideThinLineMovesIt() {
+    Canvas canvas;
+    showCanvas(canvas);
+    canvas.setShape("Line");
+    dragScene(canvas, QPointF(100, 100), QPointF(300, 100));
+    auto *line = findItem<QGraphicsLineItem>(canvas.scene());
+    canvas.setShape("Selection");
+    dragScene(canvas, QPointF(200, 106), QPointF(200, 206));
+    QCOMPARE(line->pos().y(), 100.0);
+  }
+
+  void duplicatedCircuitKeepsWires() {
+    Canvas canvas;
+    showCanvas(canvas);
+    canvas.placeElement("resistor");
+    canvas.placeElement("resistor");
+    QList<ElectronicsElementItem *> elements;
+    for (auto *item : canvas.scene()->items())
+      if (auto *e = dynamic_cast<ElectronicsElementItem *>(item))
+        elements << e;
+    QCOMPARE(elements.size(), 2);
+    elements[0]->setPos(100, 100);
+    elements[1]->setPos(400, 100);
+    auto *wire = new WireItem(elements[0], 1, elements[1], 0);
+    canvas.scene()->addItem(wire);
+    canvas.addDrawAction(wire);
+    canvas.setShape("Selection");
+    canvas.selectAll();
+    canvas.duplicateSelectedItems();
+    QCOMPARE(countItems<WireItem>(canvas.scene()), 2);
+    canvas.undoLastAction();
+    QCOMPARE(countItems<WireItem>(canvas.scene()), 1);
+    canvas.selectAll();
+    canvas.copySelectedItems();
+    canvas.pasteItems();
+    QCOMPARE(countItems<WireItem>(canvas.scene()), 2);
+  }
+
+  void wireDragUndoMovesElementsBack() {
+    Canvas canvas;
+    showCanvas(canvas);
+    canvas.placeElement("resistor");
+    canvas.placeElement("resistor");
+    QList<ElectronicsElementItem *> elements;
+    for (auto *item : canvas.scene()->items())
+      if (auto *e = dynamic_cast<ElectronicsElementItem *>(item))
+        elements << e;
+    elements[0]->setPos(100, 100);
+    elements[1]->setPos(400, 300);
+    auto *wire = new WireItem(elements[0], 1, elements[1], 0);
+    canvas.scene()->addItem(wire);
+    canvas.addDrawAction(wire);
+    canvas.setShape("Selection");
+    const QPointF on = wire->mapToScene(wire->path().pointAtPercent(0.5));
+    press(canvas, on);
+    QApplication::processEvents();
+    holdMove(canvas, on + QPointF(0, 60));
+    release(canvas, on + QPointF(0, 60));
+    QVERIFY(elements[0]->pos() != QPointF(100, 100));
+    canvas.undoLastAction();
+    QCOMPARE(elements[0]->pos(), QPointF(100, 100));
+    QCOMPARE(elements[1]->pos(), QPointF(400, 300));
+  }
+
+  void brushStrokeIsContinuousAndRestylable() {
+    Canvas canvas;
+    showCanvas(canvas);
+    BrushTip tip;
+    tip.setShape(BrushTipShape::Chisel);
+    canvas.setBrushTip(tip);
+    canvas.setPenTool();
+    canvas.setPenColor(Qt::red);
+    for (int i = 0; i < 6; ++i)
+      canvas.increaseBrushSize();
+    dragScene(canvas, QPointF(100, 100), QPointF(300, 100), 3);
+    auto *stroke = findItem<BrushStrokeItem>(canvas.scene());
+    QVERIFY(stroke);
+    QVERIFY(stroke->boundingRect().height() < 40);
+    QVERIFY(stroke->boundingRect().width() < 240);
+    // continuous: no gaps along a fast stroke
+    for (int x = 105; x < 295; ++x) {
+      bool inked = false;
+      for (int y = 85; y < 115 && !inked; ++y) {
+        const QPointF local = QPointF(x, y) - stroke->imageRect().topLeft();
+        inked = stroke->image().rect().contains(local.toPoint()) &&
+                qAlpha(stroke->image().pixel(local.toPoint())) > 100;
+      }
+      QVERIFY2(inked, qPrintable(QString::number(x)));
+    }
+    canvas.setShape("Selection");
+    stroke->setSelected(true);
+    canvas.setPenColor(Qt::green);
+    QCOMPARE(stroke->color().rgb(), QColor(Qt::green).rgb());
+    canvas.undoLastAction();
+    QCOMPARE(stroke->color().rgb(), QColor(Qt::red).rgb());
+    canvas.setFillTool();
+    canvas.setFillBrush(QBrush(Qt::blue));
+    press(canvas, QPointF(200, 100));
+    release(canvas, QPointF(200, 100));
+    QCOMPARE(stroke->color().rgb(), QColor(Qt::blue).rgb());
+    canvas.undoLastAction();
+    QCOMPARE(stroke->color().rgb(), QColor(Qt::red).rgb());
+    canvas.undoLastAction();
+    QVERIFY(!inScene(canvas, stroke));
+    canvas.redoLastAction();
+    QVERIFY(inScene(canvas, stroke));
+  }
+
+  void multiSelectionResizeIsOneUndoStep() {
+    Canvas canvas;
+    showCanvas(canvas);
+    auto *a = addBox(canvas, QPointF(100, 100));
+    auto *b = addBox(canvas, QPointF(300, 100));
+    canvas.setShape("Selection");
+    a->setSelected(true);
+    b->setSelected(true);
+    const QRectF ra = a->sceneBoundingRect(), rb = b->sceneBoundingRect();
+    dragScene(canvas, ra.bottomRight(), ra.bottomRight() + QPointF(40, 40));
+    QVERIFY(a->sceneBoundingRect() != ra);
+    canvas.undoLastAction();
+    QCOMPARE(a->sceneBoundingRect(), ra);
+    QCOMPARE(b->sceneBoundingRect(), rb);
+  }
+
+  void flippingArrowTwiceRestoresIt() {
+    Canvas canvas;
+    showCanvas(canvas);
+    canvas.setArrowTool();
+    dragScene(canvas, QPointF(100, 100), QPointF(300, 200));
+    auto *group = findItem<QGraphicsItemGroup>(canvas.scene());
+    const QRectF before = group->sceneBoundingRect();
+    canvas.setShape("Selection");
+    group->setSelected(true);
+    canvas.flipSelectionHorizontally();
+    canvas.flipSelectionHorizontally();
+    QCOMPARE(group->sceneBoundingRect().toRect(), before.toRect());
+    canvas.undoLastAction();
+    canvas.undoLastAction();
+    QCOMPARE(group->sceneBoundingRect().toRect(), before.toRect());
+  }
+
+  void pixelEraseUndoRestoresPixels() {
+    Canvas canvas;
+    showCanvas(canvas);
+    auto *image = addOpaqueImage(canvas, QRectF(100, 100, 200, 100));
+    canvas.setPixelEraserTool();
+    press(canvas, QPointF(150, 150));
+    holdMove(canvas, QPointF(250, 150));
+    release(canvas, QPointF(250, 150));
+    QCOMPARE(alphaAt(image, QPointF(200, 150)), 0);
+    canvas.undoLastAction();
+    QCOMPARE(alphaAt(image, QPointF(200, 150)), 255);
+  }
+
+  void nudgeIsUndoable() {
+    Canvas canvas;
+    showCanvas(canvas);
+    auto *a = addBox(canvas, QPointF(100, 100));
+    canvas.setShape("LassoSelection");
+    a->setSelected(true);
+    QTest::keyClick(&canvas, Qt::Key_Right);
+    canvas.undoLastAction();
+    QCOMPARE(a->pos(), QPointF(100, 100));
+  }
+
+  void typedTextCanBeDraggedInSelectionTool() {
+    Canvas canvas;
+    showCanvas(canvas);
+    canvas.setShape("Selection");
+    QTest::mouseDClick(canvas.viewport(), Qt::LeftButton, Qt::NoModifier,
+                       canvas.mapFromScene(QPointF(200, 200)));
+    auto *text = findItem<LatexTextItem>(canvas.scene());
+    QVERIFY(text);
+    auto *proxy = findItem<QGraphicsProxyWidget>(canvas.scene());
+    proxy->widget()->setProperty("plainText", QString("abc"));
+    canvas.finishInlineEditing();
+    press(canvas, QPointF(215, 212));
+    holdMove(canvas, QPointF(315, 312));
+    release(canvas, QPointF(315, 312));
+    QCOMPARE(text->pos(), QPointF(300, 300));
+  }
+
+  void newCanvasKeepsPenVisible() {
+    Canvas canvas;
+    showCanvas(canvas);
+    canvas.newCanvas(800, 600, Qt::white);
+    QCOMPARE(canvas.getCurrentColor().rgb(), QColor(Qt::black).rgb());
+    canvas.newCanvas(800, 600, Qt::black);
+    QCOMPARE(canvas.getCurrentColor().rgb(), QColor(Qt::white).rgb());
+  }
+
+  void lockSurvivesToolSwitchAndUndoes() {
+    Canvas canvas;
+    showCanvas(canvas);
+    auto *a = addBox(canvas, QPointF(100, 100));
+    canvas.setShape("Selection");
+    a->setSelected(true);
+    canvas.lockSelectedItems();
+    canvas.setPenTool();
+    canvas.setShape("Selection");
+    canvas.selectAll();
+    QVERIFY(!a->isSelected());
+    canvas.undoLastAction();
+    canvas.selectAll();
+    QVERIFY(a->isSelected());
+  }
+
+  void objectsStaySelectableAfterToolSwitches() {
+    Canvas canvas;
+    showCanvas(canvas);
+    auto *a = addBox(canvas, QPointF(100, 100));
+    canvas.setEraserTool();
+    canvas.setPanTool();
+    canvas.setShape("Selection");
+    canvas.selectAll();
+    QVERIFY(a->isSelected());
+  }
+
+  void repeatedPasteCascades() {
+    Canvas canvas;
+    showCanvas(canvas);
+    auto *a = addBox(canvas, QPointF(100, 100));
+    canvas.setShape("Selection");
+    a->setSelected(true);
+    canvas.copySelectedItems();
+    canvas.pasteItems();
+    const QPointF first = canvas.scene()->selectedItems().first()->pos();
+    canvas.pasteItems();
+    QCOMPARE(canvas.scene()->selectedItems().first()->pos(),
+             first + QPointF(20, 20));
+  }
+
+  void contextMenuPastesAtMenuPosition() {
+    Canvas canvas;
+    showCanvas(canvas);
+    auto *a = addBox(canvas, QPointF(100, 100));
+    canvas.setShape("Selection");
+    a->setSelected(true);
+    canvas.copySelectedItems();
+    canvas.deselectAll();
+    const QPoint at = canvas.mapFromScene(QPointF(500, 400));
+    bool triggered = false;
+    QTimer::singleShot(0, [&]() {
+      auto *menu = QApplication::activePopupWidget();
+      if (!menu)
+        return;
+      for (auto *action : menu->actions())
+        if (action->text() == "Paste") {
+          QCursor::setPos(menu->mapToGlobal(QPoint(5, 5)));
+          action->trigger();
+          triggered = true;
+        }
+      menu->close();
+    });
+    QContextMenuEvent event(QContextMenuEvent::Mouse, at,
+                            canvas.viewport()->mapToGlobal(at));
+    QApplication::sendEvent(canvas.viewport(), &event);
+    QVERIFY(triggered);
+    const auto selected = canvas.scene()->selectedItems();
+    QCOMPARE(selected.size(), 1);
+    QCOMPARE(selected.first()->sceneBoundingRect().center().toPoint(),
+             QPoint(500, 400));
+  }
+
+  void droppedProjectFileOpens() {
+    QTemporaryDir dir;
+    const QString file = dir.filePath("a.fspd");
+    Canvas source;
+    showCanvas(source);
+    addBox(source, QPointF(100, 100));
+    QVERIFY(source.saveProjectTo(file, false));
+    Canvas canvas;
+    showCanvas(canvas);
+    QMimeData mime;
+    mime.setUrls({QUrl::fromLocalFile(file)});
+    QDragEnterEvent enter(QPoint(10, 10), Qt::CopyAction, &mime, Qt::LeftButton,
+                          Qt::NoModifier);
+    QApplication::sendEvent(canvas.viewport(), &enter);
+    QDropEvent drop(QPointF(10, 10), Qt::CopyAction, &mime, Qt::LeftButton,
+                    Qt::NoModifier);
+    QApplication::sendEvent(canvas.viewport(), &drop);
+    QTRY_COMPARE(canvas.currentFilePath(), file);
+  }
+
+  void colorSelectOnOpenedPhotoSurvivesNewCanvas() {
+    QTemporaryDir dir;
+    const QString path = dir.filePath("photo.png");
+    QImage photo(200, 150, QImage::Format_ARGB32);
+    photo.fill(Qt::red);
+    QVERIFY(photo.save(path));
+    Canvas canvas;
+    showCanvas(canvas);
+    canvas.openRecentFile(path);
+    canvas.setColorSelectTool();
+    QTest::mouseClick(canvas.viewport(), Qt::LeftButton, Qt::NoModifier,
+                      canvas.mapFromScene(QPointF(100, 75)));
+    QVERIFY(canvas.hasActiveColorSelection());
+    canvas.newCanvas(800, 600, Qt::black);
+    QCoreApplication::processEvents();
+  }
+
+  void eraserRemovesAnnotationsNotThePhoto() {
+    Canvas canvas;
+    showCanvas(canvas);
+    auto *photo = addOpaqueImage(canvas, QRectF(100, 100, 300, 200));
+    auto *line = new QGraphicsLineItem(0, 0, 0, 100);
+    line->setPen(QPen(Qt::white, 4));
+    line->setPos(250, 150);
+    canvas.registerItem(line);
+    canvas.setEraserTool();
+    dragScene(canvas, QPointF(200, 200), QPointF(300, 200));
+    QVERIFY(!inScene(canvas, line));
+    QVERIFY(inScene(canvas, photo));
+  }
+
+  void eraserInsideEmptyBoxLeavesIt() {
+    Canvas canvas;
+    showCanvas(canvas);
+    auto *box = new QGraphicsRectItem(0, 0, 300, 200);
+    box->setPen(QPen(Qt::white, 3));
+    box->setPos(100, 100);
+    canvas.registerItem(box);
+    canvas.setEraserTool();
+    dragScene(canvas, QPointF(200, 200), QPointF(300, 200));
+    QVERIFY(inScene(canvas, box));
+    dragScene(canvas, QPointF(80, 200), QPointF(120, 200));
+    QVERIFY(!inScene(canvas, box));
+  }
+
+  void pressInsideBoxPicksInnerObject() {
+    Canvas canvas;
+    showCanvas(canvas);
+    auto *inner = new QGraphicsRectItem(0, 0, 60, 40);
+    inner->setPen(QPen(Qt::white, 3));
+    inner->setBrush(Qt::blue);
+    inner->setPos(200, 180);
+    canvas.registerItem(inner);
+    auto *outer = new QGraphicsRectItem(0, 0, 300, 200);
+    outer->setPen(QPen(Qt::white, 3));
+    outer->setPos(100, 100);
+    canvas.registerItem(outer);
+    canvas.setShape("Selection");
+    dragScene(canvas, QPointF(230, 200), QPointF(260, 200));
+    QCOMPARE(outer->pos(), QPointF(100, 100));
+    QCOMPARE(inner->pos(), QPointF(230, 180));
+    // Empty space inside a box that holds something is for selecting what is
+    // there; a click picks the box, which can then be dragged from there.
+    canvas.scene()->clearSelection();
+    dragScene(canvas, QPointF(130, 130), QPointF(350, 260));
+    QCOMPARE(outer->pos(), QPointF(100, 100));
+    QVERIFY(inner->isSelected() && !outer->isSelected());
+    dragScene(canvas, QPointF(130, 130), QPointF(130, 130));
+    QVERIFY(outer->isSelected() && !inner->isSelected());
+    dragScene(canvas, QPointF(130, 130), QPointF(150, 130));
+    QCOMPARE(outer->pos(), QPointF(120, 100));
+  }
+
+  void groupAndUngroupKeepStacking() {
+    Canvas canvas;
+    showCanvas(canvas);
+    QList<QGraphicsRectItem *> r;
+    for (int i = 0; i < 4; ++i) {
+      r << new QGraphicsRectItem(0, 0, 50, 50);
+      r[i]->setPos(100 + 20 * i, 100);
+      canvas.registerItem(r[i]);
+    }
+    Layer *layer = canvas.layerManager()->activeLayer();
+    const auto order = [&] {
+      QString out;
+      QList<QGraphicsItem *> top;
+      for (QGraphicsItem *item : layer->items())
+        top << item;
+      std::sort(top.begin(), top.end(),
+                [](auto *a, auto *b) { return a->zValue() < b->zValue(); });
+      for (QGraphicsItem *item : top) {
+        if (item->type() == QGraphicsItemGroup::Type) {
+          out += '(';
+          for (QGraphicsItem *c : item->childItems())
+            out += QString::number(r.indexOf(c));
+          out += ')';
+        } else {
+          out += QString::number(r.indexOf(item));
+        }
+      }
+      return out;
+    };
+    canvas.setShape("Selection");
+    r[0]->setSelected(true);
+    r[2]->setSelected(true);
+    canvas.groupSelectedItems();
+    QCOMPARE(order(), QString("1(02)3"));
+    canvas.undoLastAction();
+    QCOMPARE(order(), QString("0123"));
+    canvas.redoLastAction();
+    QCOMPARE(order(), QString("1(02)3"));
+    canvas.ungroupSelectedItems();
+    QCOMPARE(order(), QString("1023"));
+    canvas.undoLastAction();
+    QCOMPARE(order(), QString("1(02)3"));
+    canvas.redoLastAction();
+    QCOMPARE(order(), QString("1023"));
+  }
+
+  void groupingDoesNotFadeTranslucentLayer() {
+    Canvas canvas;
+    showCanvas(canvas);
+    auto *a = new QGraphicsRectItem(0, 0, 50, 50);
+    auto *b = new QGraphicsRectItem(0, 0, 50, 50);
+    canvas.registerItem(a);
+    canvas.registerItem(b);
+    canvas.layerManager()->activeLayer()->setOpacity(0.5);
+    canvas.setShape("Selection");
+    a->setSelected(true);
+    b->setSelected(true);
+    canvas.groupSelectedItems();
+    QCOMPARE(a->effectiveOpacity(), 0.5);
+    canvas.undoLastAction();
+    QCOMPARE(a->effectiveOpacity(), 0.5);
+    canvas.redoLastAction();
+    QCOMPARE(a->effectiveOpacity(), 0.5);
+  }
+
+  void rubberBandStartsOverLockedPhoto() {
+    Canvas canvas;
+    showCanvas(canvas);
+    auto *photo = addOpaqueImage(canvas, QRectF(100, 100, 400, 300));
+    auto *a = new QGraphicsRectItem(0, 0, 40, 40);
+    a->setPos(200, 200);
+    canvas.registerItem(a);
+    canvas.setShape("Selection");
+    photo->setSelected(true);
+    canvas.lockSelectedItems();
+    dragScene(canvas, QPointF(150, 150), QPointF(300, 300));
+    QVERIFY(a->isSelected());
+    QCOMPARE(photo->pos(), QPointF(100, 100));
+  }
+
+  void colorCutOutWorksOnOpenedPhoto() {
+    QTemporaryDir dir;
+    const QString path = dir.filePath("photo.png");
+    QImage photo(200, 150, QImage::Format_ARGB32);
+    photo.fill(Qt::red);
+    {
+      QPainter p(&photo);
+      p.fillRect(QRect(50, 40, 60, 40), Qt::blue);
+    }
+    QVERIFY(photo.save(path));
+    Canvas canvas;
+    showCanvas(canvas);
+    canvas.openRecentFile(path);
+    canvas.setColorSelectTool();
+    QTest::mouseClick(canvas.viewport(), Qt::LeftButton, Qt::NoModifier,
+                      canvas.mapFromScene(QPointF(80, 60)));
+    canvas.extractColorSelectionToNewLayer();
+    const auto baseAlpha = [&] {
+      for (QGraphicsItem *item : canvas.scene()->items()) {
+        auto *p = dynamic_cast<QGraphicsPixmapItem *>(item);
+        // The opened photo: the locked picture object.
+        if (p && p->data(0).toString() == "locked")
+          return qAlpha(p->pixmap().toImage().pixel(80, 60));
+      }
+      return -1;
+    };
+    QCOMPARE(baseAlpha(), 0);
+    canvas.undoLastAction();
+    QCOMPARE(baseAlpha(), 255);
+    canvas.redoLastAction();
+    QCOMPARE(baseAlpha(), 0);
+    canvas.newCanvas(800, 600, Qt::black);
+    QCoreApplication::processEvents();
+  }
+
+  void arrowDoesNotCoverItsBoundingBox() {
+    Canvas canvas;
+    showCanvas(canvas);
+    auto *node = new QGraphicsRectItem(0, 0, 40, 40);
+    node->setBrush(Qt::blue);
+    node->setPos(330, 130);
+    canvas.registerItem(node);
+    canvas.setArrowTool();
+    dragScene(canvas, QPointF(100, 100), QPointF(400, 400));
+    auto *arrow = findItem<QGraphicsItemGroup>(canvas.scene());
+    QVERIFY(arrow);
+    canvas.setShape("Selection");
+    // Inside the arrow's bounding box, on an object beneath it.
+    dragScene(canvas, QPointF(350, 150), QPointF(370, 150));
+    QCOMPARE(node->pos(), QPointF(350, 130));
+    QCOMPARE(arrow->pos(), QPointF(0, 0));
+    // Empty space inside the box starts a rubber band, not an arrow move.
+    canvas.scene()->clearSelection();
+    dragScene(canvas, QPointF(120, 350), QPointF(180, 390));
+    QCOMPARE(arrow->pos(), QPointF(0, 0));
+    QVERIFY(!arrow->isSelected());
+    // On the shaft it is grabbed as before.
+    dragScene(canvas, QPointF(200, 200), QPointF(220, 200));
+    QCOMPARE(arrow->pos(), QPointF(20, 0));
   }
 };
 

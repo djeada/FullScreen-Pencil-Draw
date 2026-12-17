@@ -40,7 +40,7 @@ ColorCurvesDialog::ColorCurvesDialog(bool hasSelection, QWidget *parent)
   auto *targetGroup = new QGroupBox("Apply To", this);
   auto *targetLayout = new QHBoxLayout(targetGroup);
   targetCombo_ = new QComboBox(this);
-  targetCombo_->addItem("Selected Element", SelectedElement);
+  targetCombo_->addItem("The Picture", SelectedElement);
   targetCombo_->addItem("Whole Canvas", WholeCanvas);
   if (!hasSelection)
     targetCombo_->setCurrentIndex(1);

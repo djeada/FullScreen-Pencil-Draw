@@ -6,7 +6,13 @@
 #include <QtTest/QtTest>
 
 #include "../src/core/action.h"
+#include "../src/core/item_store.h"
+#include "../src/core/layer.h"
+#include "../src/core/scene_controller.h"
 #include "../src/core/undo_redo_manager.h"
+#include <QGraphicsItemGroup>
+#include <QGraphicsRectItem>
+#include <QGraphicsScene>
 
 // Minimal concrete Action used only by these tests.
 class StubAction : public Action {
@@ -73,6 +79,20 @@ public:
 
 private:
   UndoRedoManager *mgr_;
+};
+
+// A layered document, wired up the way the canvas does it.
+struct Document {
+  QGraphicsScene scene;
+  SceneController controller{&scene};
+  LayerManager layers{&scene};
+  Document() { controller.setLayerManager(&layers); }
+  ItemStore *store() { return controller.itemStore(); }
+  ItemId add() { return controller.addItem(new QGraphicsRectItem()); }
+  std::unique_ptr<Action> change(const LayerStackState &before) {
+    return std::make_unique<LayerStackAction>("Layers", &layers, store(),
+                                              before, layers.captureState());
+  }
 };
 
 class TestUndoRedoManager : public QObject {
@@ -407,6 +427,111 @@ private slots:
     mgr.undo();
     mgr.redo();
     QCOMPARE(seen.size(), 2);
+  }
+
+  void testDeletedLayerSurvivesEvictionOfOlderSteps() {
+    Document doc;
+    UndoRedoManager mgr;
+    mgr.addDiscardListener([&doc](const ItemId &id) {
+      if (!doc.store()->contains(id))
+        doc.store()->discardSnapshot(id);
+    });
+    HistoryPolicy policy;
+    policy.maxSteps = 1;
+    mgr.setPolicy(policy);
+
+    doc.layers.createLayer("Two");
+    doc.layers.setActiveLayer(1);
+    const ItemId id = doc.add();
+    mgr.push(std::make_unique<DrawAction>(id, doc.store()));
+
+    const LayerStackState before = doc.layers.captureState();
+    QVERIFY(doc.layers.deleteLayer(1, true));
+    mgr.push(doc.change(before)); // evicts the draw step
+
+    mgr.undo();
+    QCOMPARE(doc.layers.layerCount(), 2);
+    QVERIFY(doc.store()->item(id));
+    QCOMPARE(doc.layers.layer(1)->itemIds(), QList<ItemId>({id}));
+    mgr.redo();
+    QCOMPARE(doc.layers.layerCount(), 1);
+    QVERIFY(!doc.store()->item(id));
+    QVERIFY(mgr.memoryUsage() > Action::kBaseActionCost);
+  }
+
+  void testDuplicateLayerUndoRemovesTheCopies() {
+    Document doc;
+    UndoRedoManager mgr;
+    const ItemId original = doc.add();
+    const LayerStackState before = doc.layers.captureState();
+    Layer *copy = doc.layers.duplicateLayer(0);
+    QVERIFY(copy);
+    const ItemId copied = copy->itemIds().first();
+    mgr.push(doc.change(before));
+
+    mgr.undo();
+    QCOMPARE(doc.layers.layerCount(), 1);
+    QVERIFY(!doc.store()->item(copied));
+    QVERIFY(doc.store()->item(original));
+    mgr.redo();
+    QCOMPARE(doc.layers.layerCount(), 2);
+    QCOMPARE(doc.layers.layer(1)->itemIds(), QList<ItemId>({copied}));
+  }
+
+  void testGroupUndoRestoresStackingOrder() {
+    Document doc;
+    Layer *layer = doc.layers.activeLayer();
+    const QList<ItemId> ids = {doc.add(), doc.add(), doc.add(), doc.add()};
+
+    // Group the first and third items, as the canvas does.
+    const QList<ItemId> members = {ids.at(0), ids.at(2)};
+    auto *group = new QGraphicsItemGroup();
+    for (const ItemId &id : members) {
+      QGraphicsItem *item = doc.store()->item(id);
+      layer->removeItem(item);
+      doc.scene.removeItem(item);
+      group->addToGroup(item);
+    }
+    const ItemId groupId = doc.controller.addItem(group);
+    GroupAction action(
+        groupId, members, doc.store(), {QPointF(), QPointF()},
+        [&](QGraphicsItem *item) {
+          layer->addItem(doc.store()->idForItem(item), doc.store());
+          doc.layers.updateLayerZOrder();
+        },
+        [&](QGraphicsItem *item) { layer->removeItem(item); });
+
+    action.undo();
+    QCOMPARE(layer->itemIds(), ids);
+    action.redo();
+    QCOMPARE(layer->itemCount(), 3);
+    action.undo();
+    QCOMPARE(layer->itemIds(), ids);
+  }
+
+  void testUngroupUndoPutsTheGroupBackWhereItWas() {
+    Document doc;
+    Layer *layer = doc.layers.activeLayer();
+    auto *child = new QGraphicsRectItem();
+    auto *group = new QGraphicsItemGroup();
+    group->addToGroup(child);
+    const ItemId groupId = doc.controller.addItem(group);
+    const ItemId above = doc.add();
+
+    layer->removeItem(group);
+    doc.scene.removeItem(group);
+    group->removeFromGroup(child);
+    const ItemId childId = doc.store()->registerItem(child);
+    layer->addItem(childId, doc.store());
+    UngroupAction action(
+        groupId, {childId}, doc.store(), QPointF(),
+        [&](QGraphicsItem *item) {
+          layer->addItem(doc.store()->idForItem(item), doc.store());
+        },
+        [&](QGraphicsItem *item) { layer->removeItem(item); });
+
+    action.undo();
+    QCOMPARE(layer->itemIds(), QList<ItemId>({groupId, above}));
   }
 };
 

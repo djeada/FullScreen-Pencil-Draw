@@ -153,7 +153,7 @@ void TextOnPathTool::finalizePath() {
 
   // Create the final TextOnPathItem
   auto *item = new TextOnPathItem();
-  item->setFont(QFont("Arial", qMax(12, renderer_->currentPen().width() * 3)));
+  item->setFont(QFont("Arial", textPointSize()));
   item->setTextColor(renderer_->currentPen().color());
   item->setPath(path);
   item->setText(text);

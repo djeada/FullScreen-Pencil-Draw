@@ -49,8 +49,11 @@ MermaidTextEdit::MermaidTextEdit(QWidget *parent) : QTextEdit(parent) {
 
 void MermaidTextEdit::focusOutEvent(QFocusEvent *event) {
   QTextEdit::focusOutEvent(event);
-  // Only emit if focus went somewhere other than this widget's children
-  if (event->reason() != Qt::PopupFocusReason) {
+  // Popups, the menu bar, dialogs and switching to another application (to
+  // copy some diagram code, say) leave the editor open.
+  if (event->reason() != Qt::PopupFocusReason &&
+      event->reason() != Qt::MenuBarFocusReason &&
+      event->reason() != Qt::ActiveWindowFocusReason) {
     emit editingFinished();
   }
 }
@@ -61,7 +64,7 @@ void MermaidTextEdit::keyPressEvent(QKeyEvent *event) {
     return;
   }
   // Ctrl+Enter to finish editing
-  if (event->key() == Qt::Key_Return &&
+  if ((event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) &&
       (event->modifiers() & Qt::ControlModifier)) {
     emit editingFinished();
     return;
@@ -204,10 +207,7 @@ void MermaidTextItem::finishEditing() {
     mermaidCode_ = textEdit_->toPlainText();
   }
 
-  // Hide the proxy widget
-  if (proxyWidget_) {
-    proxyWidget_->hide();
-  }
+  closeEditor();
 
   // Render the content
   renderContent();
@@ -218,6 +218,23 @@ void MermaidTextItem::finishEditing() {
   if (mermaidCode_ != previousCode)
     emit codeChanged();
   update();
+}
+
+void MermaidTextItem::closeEditor() {
+  // A hidden editor would still count towards the bounds of a group holding
+  // the item, and be selected, grouped and copied along with it.
+  if (!proxyWidget_)
+    return;
+  QGraphicsProxyWidget *proxy = proxyWidget_;
+  proxyWidget_ = nullptr;
+  textEdit_ = nullptr;
+  proxy->hide();
+  proxy->setEnabled(false);
+  if (proxy->scene())
+    proxy->scene()->removeItem(proxy);
+  else
+    proxy->setParentItem(nullptr);
+  proxy->deleteLater(); // with its widget; possibly inside its key event
 }
 
 void MermaidTextItem::onEditingFinished() { finishEditing(); }
@@ -233,11 +250,7 @@ void MermaidTextItem::onEditingCancelled() {
   // Cancel editing without saving changes
   isEditing_ = false;
   prepareGeometryChange();
-
-  if (proxyWidget_) {
-    proxyWidget_->hide();
-  }
-
+  closeEditor();
   update();
   // Owners clean up items whose edit was aborted before any content was
   // committed (prevents invisible empty items from lingering in the scene).

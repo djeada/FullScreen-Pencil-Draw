@@ -9,6 +9,7 @@
 #ifndef CANVAS_H
 #define CANVAS_H
 
+#include "alignment_dialog.h"
 #include <QApplication>
 #include <QClipboard>
 #include <QContextMenuEvent>
@@ -34,12 +35,15 @@
 #include <QMenu>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QPainterPath>
 #include <QPen>
+#include <QSet>
 #include <QTabletEvent>
 #include <QVector>
 #include <QWheelEvent>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "../core/action.h"
@@ -48,7 +52,9 @@
 #include "../core/layer.h"
 #include "../core/scene_renderer.h"
 #include "../core/snap_engine.h"
+#include "region_bar.h"
 
+class BrushStrokeItem;
 class ToolManager;
 class Tool;
 class BezierTool;
@@ -72,6 +78,11 @@ struct ExportResult;
  * Canvas implements the SceneRenderer interface, allowing drawing tools
  * to work with it through a common abstraction.
  */
+namespace Attachments {
+class Session;
+}
+
+class RasterLayerItem;
 class Canvas : public QGraphicsView, public SceneRenderer {
   Q_OBJECT
 
@@ -86,6 +97,18 @@ public:
   int getCurrentOpacity() const;
   bool isGridVisible() const;
   bool isFilledShapes() const override;
+  /// The page has a chosen size (opened image, new, resized or cropped
+  /// canvas): exactly that area is exported.
+  /// Rename a library symbol (undoable).
+  void renameElement(QGraphicsItem *element, const QString &name);
+  bool hasPage() const { return pageFixed_; }
+  /// Colour inside filled shapes; invalid means "same as the outline".
+  QColor shapeFillColor() const { return shapeFill_; }
+  /// Point size of new text; 0 means automatic (readable at this zoom).
+  int textSize() const { return textSize_; }
+  /// An area chosen with the Select Area tool (scene coordinates).
+  bool hasArea() const { return !area_.isEmpty(); }
+  QPainterPath area() const { return area_; }
   bool isSnapToGridEnabled() const;
   bool isSnapToObjectEnabled() const;
   bool isRulerVisible() const;
@@ -166,7 +189,25 @@ public:
   }
   void clearRedoStack();
 
+  /**
+   * @brief Open an image file as a new document: the page is the image,
+   * which becomes a locked object on its own layer, with a drawing layer
+   * above it.
+   */
+  bool openImageDocument(const QString &fileName);
+  /**
+   * @brief Add an image as an ordinary object centred on @p centre, shrunk
+   * (without losing pixels) if it is larger than the page or the view. On an
+   * empty drawing without a page the image becomes the page instead.
+   */
+  QGraphicsPixmapItem *insertImage(const QImage &image, const QPointF &centre,
+                                   const QString &name = QString());
+  /// Choose an area of the drawing in code (tests); the tools do it by drag.
+  void setArea(const QPainterPath &area);
+
 signals:
+  /// The canvas switched to the Select tool (e.g. after inserting an image).
+  void selectionToolRequested();
   void brushSizeChanged(int size);
   void colorChanged(const QColor &color);
   void zoomChanged(double zoomPercent);
@@ -260,6 +301,12 @@ public slots:
   void setStrokeStyle(Qt::PenStyle style);
   void setDiamondTool() { setShape("Diamond"); }
   /// Mirror the selection about its centre (Shift+H / Shift+V).
+  /// Turn the whole page by quarter turns (positive: clockwise).
+  void rotatePage(int quarterTurns);
+  void rotatePageClockwise() { rotatePage(1); }
+  void rotatePageCounterClockwise() { rotatePage(-1); }
+  void flipPageHorizontally() { flipPage(true); }
+  void flipPageVertically() { flipPage(false); }
   void flipSelectionHorizontally() { flipSelection(true); }
   void flipSelectionVertically() { flipSelection(false); }
   /// Export dialog (images, PDF, SVG); a .fspd choice saves the project.
@@ -304,6 +351,8 @@ public slots:
   void scaleSelectedItems();
   void rotateSelectedItems();
   void alignSelectedItems();
+  /// Line up, space out or turn the selected objects.
+  void alignSelection(AlignmentMode mode);
   void changeColorOfSelectedItems();
   void perspectiveTransformSelectedItems();
   void scaleActiveLayer();
@@ -313,7 +362,18 @@ public slots:
   void applyScanDocumentToSelection();
   void applyColorCurvesToSelection();
   void exportSingleElementToPNG();
-  void openSingleImage();
+  /// Pick an image file and add it to the drawing (Ctrl+Shift+I).
+  void insertImageFile();
+  /// Put the selection, or else the whole drawing, on the clipboard as a
+  /// picture.
+  void copyAsImage();
+  void setShapeFillColor(const QColor &color);
+  void setTextSize(int pointSize);
+  /// Select Area: rectangle, or freehand outline.
+  void setAreaTool() { setShape("Area"); }
+  void setFreeAreaTool() { setShape("FreeArea"); }
+  void clearArea();
+  void runAreaCommand(RegionBar::Command command);
   void placeElement(const QString &elementId);
   /// Add a library element centred on @p sceneCenter (e.g. a drop).
   void placeElementAt(const QString &elementId, const QPointF &sceneCenter);
@@ -336,10 +396,23 @@ protected:
   void dragLeaveEvent(QDragLeaveEvent *event) override;
   void dropEvent(QDropEvent *event) override;
   void contextMenuEvent(QContextMenuEvent *event) override;
+  void leaveEvent(QEvent *event) override;
+  void scrollContentsBy(int dx, int dy) override;
+  void resizeEvent(QResizeEvent *event) override;
 
 private:
   bool isSelectableCanvasItem(const QGraphicsItem *item) const;
-  QGraphicsItem *selectableCanvasItemAtViewportPos(const QPoint &viewPos) const;
+  /// The object a press at @p viewPos means. An unfilled shape pressed away
+  /// from its outline gives way to an object lying inside it, and an arrow
+  /// counts only where it is drawn; @p overridden is set when Qt's own pick
+  /// would differ for either reason.
+  QGraphicsItem *
+  selectableCanvasItemAtViewportPos(const QPoint &viewPos,
+                                    bool *overridden = nullptr) const;
+  /// An unselected arrow whose empty bounding box is all that is at
+  /// @p viewPos within @p radiusPx.
+  bool missesArrow(const QGraphicsItem *item, const QPoint &viewPos,
+                   int radiusPx) const;
   QGraphicsItem *selectableCanvasItemNearViewportPos(const QPoint &viewPos,
                                                      int radiusPx) const;
   QGraphicsItem *movableCanvasItemNearViewportPos(const QPoint &viewPos,
@@ -366,7 +439,9 @@ private:
     TextOnPath,
     Wire,
     PixelEraser,
-    Diamond
+    Diamond,
+    Area,
+    FreeArea
   };
 
   // Member variables
@@ -385,6 +460,8 @@ private:
   QGraphicsPathItem *currentPath_;
   QColor backgroundColor_;
   QGraphicsEllipseItem *eraserPreview_;
+  /// Always null now that an opened picture is an ordinary locked object;
+  /// the checks against it can go when the tools stop asking for it.
   QGraphicsPixmapItem *backgroundImage_;
   QString currentFilePath_;
   /// Where "Save As" starts when the document has no file yet (e.g. the
@@ -396,6 +473,153 @@ private:
 
   // Transform handles for selected items
   QList<TransformHandleItem *> transformHandles_;
+
+  /// Clipboard: scene units per pixel of a copied picture.
+  static constexpr const char *kPictureScaleMime =
+      "application/x-fspd-picture-scale";
+
+  // Page (canvas_image.cpp)
+  bool pageFixed_ = false;
+  /// Give an empty document a page of @p size.
+  void setPage(const QSize &size);
+  QGraphicsPixmapItem *addImageItem(const QImage &image, Layer *layer);
+  /// The document holds nothing the user has made or placed.
+  bool isDocumentEmpty() const;
+  void showWholePage();
+  /// Turn a legacy backdrop (old project files) into a locked layer object.
+  void adoptBaseImage(const QPixmap &pixmap, const QPointF &pos, bool visible);
+  QImage renderDocumentArea(const QRectF &area,
+                            const QList<QGraphicsItem *> &only) const;
+  QColor shapeFill_;
+  int textSize_ = 0;
+  int newTextSize() const;
+  QBrush newShapeBrush() const;
+
+  // Select Area tool (canvas_area.cpp)
+  QPainterPath area_;
+  ItemId liftedPiece_; ///< what the last drag cut out, while area_ follows it
+  QVector<QPointF> areaPoints_; ///< outline being dragged
+  bool drawingArea_ = false;
+  QPointF areaPressPos_; ///< scene position of the press
+  RegionBar *regionBar_ = nullptr;
+  /// Pixels of the area being dragged to a new place.
+  struct Lift {
+    bool pending = false; ///< pressed inside the area, not yet moved
+    ItemId piece;
+    QPointF start;      ///< pointer position at the press
+    QPointF pieceStart; ///< where the lifted part started
+    QPainterPath areaStart;
+    std::unique_ptr<CompositeAction> action;
+  };
+  Lift lift_;
+  bool isAreaTool() const {
+    return currentShape_ == Area || currentShape_ == FreeArea;
+  }
+  void areaPress(const QPointF &scenePos);
+  void areaMove(const QPointF &scenePos, Qt::KeyboardModifiers modifiers);
+  void areaRelease(const QPointF &scenePos);
+  void cancelAreaDrag();
+  void placeRegionBar();
+  void drawArea(QPainter *painter) const;
+  /// The painted pixels of the active layer, if the area covers some: area
+  /// commands then work on the paint rather than a picture under it.
+  RasterLayerItem *paintInArea() const;
+  /// The covered paint as a picture object of its own.
+  QGraphicsPixmapItem *liftPaint(RasterLayerItem *paint, CompositeAction &undo);
+  void erasePaintInArea(RasterLayerItem *paint, CompositeAction &undo);
+  void flipPage(bool horizontal);
+  void positionSelection(AlignmentMode mode);
+  /// Move everything by @p toNew and give the page its @p newSize.
+  void transformPage(const QTransform &toNew, const QSize &newSize);
+  /// The pictures a filter works on: those selected, or else the opened
+  /// photo.
+  QList<QGraphicsPixmapItem *> filterTargets() const;
+  /// Fill the area of like colour around @p point, in the active paint layer
+  /// or in the picture there. False when a drawn object is what was clicked.
+  bool bucketFill(const QPointF &point);
+  /// Images the area covers, topmost first, that may be edited.
+  QList<QGraphicsPixmapItem *> imagesInArea() const;
+  /// The covered part of @p source as a new object above it.
+  QGraphicsPixmapItem *liftPiece(QGraphicsPixmapItem *source,
+                                 CompositeAction &undo);
+  /// @p cutFrom: where @p pixels begin within the old ones, if cut smaller.
+  bool editImagePixels(QGraphicsPixmapItem *image, const QImage &pixels,
+                       CompositeAction &undo, const QPoint &cutFrom = QPoint());
+  void copyArea();
+  void cropToArea();
+  /// A pixelated or blurred copy of the whole area, to lay over drawings in
+  /// it (whose pixels can't be changed). Null if only pictures are there.
+  QImage hiddenCopyOfArea(bool blur) const;
+  /// Lay @p cover, as made by hiddenCopyOfArea(), over the area.
+  void coverArea(const QImage &cover, CompositeAction &undo);
+
+  // The ends of a selected line or arrow can be dragged
+  // (canvas_connectors.cpp).
+  struct EndDrag {
+    ItemId connector;
+    bool tip = false; ///< the far end, where an arrow's head is
+    QLineF before;
+    QPointF grab; ///< from the pointer to the end, when picked up
+  };
+  std::optional<EndDrag> endDrag_;
+  /// A press on the empty inside of a frame (a box around other objects),
+  /// which may turn into a rubber band over what it holds.
+  ItemId framePress_;
+  bool isOpenFrameAt(const QGraphicsItem *item, const QPoint &viewPos) const;
+  /// Outlines of the shapes the arrow being drawn or dragged will hold.
+  QList<QPainterPath> attachHints_;
+  bool endCursorShown_ = false;
+  /// The selection, if it is one line or arrow that may be edited.
+  QGraphicsItem *soleConnector() const;
+  /// Which end of soleConnector() is under @p viewportPos.
+  std::optional<bool> connectorEndAt(const QPoint &viewportPos) const;
+  bool beginEndDrag(const QPoint &viewportPos);
+  void moveEndDrag(const QPointF &scenePos, Qt::KeyboardModifiers modifiers);
+  void finishEndDrag();
+  void cancelEndDrag();
+  void updateEndCursor(const QPoint &viewportPos);
+  void setAttachHints(const QList<QPainterPath> &outlines);
+  qreal attachTolerance() const;
+  /// @p end turned to a multiple of 45 degrees about @p start.
+  static QPointF constrainedLineEnd(const QPointF &start, const QPointF &end);
+  void drawConnectorOverlay(QPainter *painter) const;
+
+  // Diagrams (canvas_diagram.cpp): arrows and labels follow their shapes.
+  std::shared_ptr<Attachments::Session> attach_;
+  /// Tells an attachment session which objects must stay where they are.
+  std::function<bool(QGraphicsItem *)> lockCheck() const {
+    return [this](QGraphicsItem *item) { return isItemLocked(item); };
+  }
+  void beginAttachments(const QList<QGraphicsItem *> &moving);
+  void updateAttachments();
+  /// Add what the arrows and labels did to @p undo, ending the session.
+  void finishAttachments(CompositeAction &undo);
+  void cancelAttachments();
+  /// @p items with the labels of the shapes among them, which go where the
+  /// shapes go: deleted, copied, grouped and restacked together.
+  QList<QGraphicsItem *> withLabels(const QList<QGraphicsItem *> &items) const;
+  /// The shape @p text is the label of, or null.
+  QGraphicsItem *shapeLabelledBy(const QGraphicsItem *text) const;
+  /// Change the words of a label inside a group. False if there is none
+  /// under @p viewportPos.
+  bool editGroupedText(const QPoint &viewportPos);
+  void applyShapeFill(const QColor &color);
+  /// Double-click on a shape: write (or edit) the text in its middle.
+  void editShapeLabel(QGraphicsItem *shape);
+  /// Write beside the middle of a line or arrow.
+  void editLineLabel(QGraphicsItem *line);
+  /// Double-click on a library symbol: ask for its name. False if @p item
+  /// is not a symbol.
+  bool editElementName(QGraphicsItem *item);
+  /// Labels that are kept centred while their text is edited.
+  struct LabelAnchor {
+    ItemId shape;
+    QPointF offset; ///< of the writing from the middle of the shape
+  };
+  QHash<ItemId, LabelAnchor> labelShapes_; ///< by text
+  /// Note whether @p text is the label of a shape, before it is edited.
+  void rememberLabel(QGraphicsItem *text);
+  void recentreLabel(const ItemId &text);
 
   // Constants
   static constexpr int MAX_BRUSH_SIZE = 150;
@@ -428,6 +652,8 @@ private:
   ItemId colorSelectionItemId_;
   QImage colorSelectionMask_;
   bool colorSelectionHasPixels_ = false;
+  /// The selection is on the opened base photo, which is not in the item store.
+  bool colorSelectionOnBase_ = false;
   QGraphicsPixmapItem *colorSelectionOverlay_ = nullptr;
   QHash<ItemId, QPointF> selectionMoveStartPositions_;
 
@@ -484,6 +710,8 @@ private:
 
   // Brush tip
   BrushTip brushTip_;
+  /// Pen stroke in progress with a non-round tip.
+  BrushStrokeItem *currentStroke_ = nullptr;
 
   // Undo/Redo stacks (using vector for move-only types)
   std::vector<std::unique_ptr<Action>> undoStack_;
@@ -498,12 +726,25 @@ private:
   void addPoint(const QPointF &point);
   void addPressurePoint(const QPointF &point, qreal pressure);
   void eraseAt(const QPointF &point);
+  /// Delete the objects touched by @p dab, skipping @p protectedItems.
+  void eraseDab(const QPainterPath &dab,
+                const QSet<QGraphicsItem *> &protectedItems);
+  bool eraseHasLast_ = false;
+  /// Pictures with things drawn on them when the eraser gesture started.
+  QSet<QGraphicsItem *> eraseBackdrops_;
+  QSet<QGraphicsItem *> annotatedImages() const;
+  QPointF eraseLast_; ///< previous sample of the eraser sweep
+  /// Switch to black or white ink if the pen matches the canvas colour.
+  void ensurePenContrast();
+  /// Apply the current eraser width to the preview, keeping its centre.
+  void resizeEraserPreview();
   void applyZoom(double factor);
   void fillAt(const QPointF &point);
-  void drawArrow(const QPointF &start, const QPointF &end);
+  void drawArrow(const QPointF &start, const QPointF &end, bool attach = true);
   void drawCurvedArrow(const QPointF &start, const QPointF &end,
                        Qt::KeyboardModifiers modifiers = Qt::NoModifier);
-  void createTextItem(const QPointF &position);
+  /// Start typing a new text object, centred on @p shape if given.
+  void createTextItem(const QPointF &position, QGraphicsItem *shape = nullptr);
   void createMermaidItem(const QPointF &position);
   void loadDroppedImage(const QString &filePath, const QPointF &dropPosition);
   void exportToPDFWithFilename(const QString &fileName);
@@ -515,6 +756,7 @@ private:
                                   int tolerance, bool contiguous) const;
   void refreshColorSelectionOverlay();
   void resetColorSelection();
+  QGraphicsPixmapItem *colorSelectionSource() const;
   // Export helpers
   QList<QGraphicsItem *> documentItems() const;
   QList<QGraphicsItem *> exportableSelection() const;
@@ -542,6 +784,21 @@ private:
   void savePreTransformStates();
   void createTransformUndoActions();
   std::unique_ptr<DrawAction> prepareDrawAction(QGraphicsItem *item);
+  /// Recreate the wires of a copied selection between the copies, which must
+  /// be in the order of the non-wire entries of @p array.
+  QList<QGraphicsItem *> addWireCopies(const QJsonArray &array,
+                                       const QList<QGraphicsItem *> &copies);
+  /// Paste the clipboard centred on @p scenePos.
+  void pasteAt(const QPointF &scenePos);
+  QPointF lastPastePos_;
+  int pasteRepeat_ = -1; ///< pastes already made at lastPastePos_, less one
+  /**
+   * @brief Record a finished re-edit of an object's text. An object left
+   *        without any text would be invisible, so it is removed instead.
+   */
+  void recordTextEdit(const ItemId &id, const QString &description,
+                      const QString &oldText, const QString &newText,
+                      const std::function<void(const QString &)> &apply);
   std::unique_ptr<DeleteAction> prepareDeleteAction(QGraphicsItem *item);
   bool hasNonNormalBlendModes() const;
   void importSvg(const QString &filePath, const QPointF &position = QPointF());
@@ -553,8 +810,15 @@ private:
     QPointF pos;
     QFont font;
     bool isTextItem = false;
+    QVariant geometry; ///< of a shape, line or arrow; see TransformHandleItem
   };
+  /// The one box around several selected objects, if it is showing.
+  TransformHandleItem *selectionBox() const;
+  void addTransformHandle(const ItemId &id);
   QList<ItemPreTransformState> preTransformStates_;
+  /// Selected labels that follow their selected object during a transform.
+  QSet<QGraphicsItem *> followingLabels_;
+  void restorePreTransformStates();
 
   // Snap engine and visual guides
   SnapEngine snapEngine_;
@@ -578,6 +842,7 @@ private:
   bool nudgeSelection(const QKeyEvent *event);
   struct Nudge {
     QHash<ItemId, QPair<QPointF, QPointF>> positions; ///< before, after
+    std::shared_ptr<Attachments::Session> attached;
   };
   std::shared_ptr<Nudge> nudge_;
   // Temporary panning with the middle button or Space+drag, in any tool.
@@ -594,7 +859,12 @@ private:
     QBrush brush;
     QColor text;
     bool takesStrokeStyle = false;
+    bool takesFill = false;
+    bool isLabel = false; ///< text written inside a selected shape
+    QColor ground;        ///< for a label: that shape's line colour
     bool highlighter = false;
+    bool fixedAlpha = false; ///< opacity is baked into pixels
+    qreal picture = -1;      ///< own opacity of a picture; -1 for others
   };
   struct Restyle {
     struct Part {
@@ -611,10 +881,13 @@ private:
    * @brief Apply @p change to every selected object as one undo step.
    *
    * Quick successive changes of the same non-empty @p kind (dragging the
-   * opacity slider, holding ']') extend that step.
+   * opacity slider, holding ']') extend that step. @p labels (each with its
+   * shape's line colour) are restyled along with it.
    */
-  void restyleSelection(const QString &kind,
-                        const std::function<void(Style &)> &change);
+  void
+  restyleSelection(const QString &kind,
+                   const std::function<void(Style &)> &change,
+                   const QList<QPair<QGraphicsItem *, QColor>> &labels = {});
   /// Keys belong to an open inline editor.
   bool isTyping() const;
   Qt::PenStyle strokeStyle_ = Qt::SolidLine;
@@ -631,14 +904,31 @@ private:
   bool leftButtonDown_ = false;
   /// The rest of this press (moves and release) is to be ignored.
   bool ignoreUntilRelease_ = false;
+  QPoint lastDragPos_; ///< pointer position while the left button is held
+  Qt::KeyboardModifiers lastDragModifiers_ = Qt::NoModifier;
+  // A selection drag that started just beside its object: Qt grabbed
+  // nothing, so the canvas moves the selection itself.
+  bool nearDrag_ = false;
+  bool nearDragMoved_ = false;
+  QPointF nearDragOrigin_;
+  QPoint nearDragPressPos_;
+  QPoint bandPressPos_; ///< where a rubber band started
+  /// Put an item at @p index of its layer's stack (no-op for -1).
+  void moveToLayerIndex(const ItemId &id, int index);
+  /// Drop arrows a rubber band touched only by their empty bounding box.
+  void deselectMissedArrows(const QRect &band);
+  /// Complete the drag in progress as if the button had been released.
+  void finishHeldGesture();
+  /// Record a selection move/resize in progress before editing the document.
+  void settleSelectionDrag();
+  /// A modifier key changed during a drag: redo the last move with it.
+  void applyDragModifiers(Qt::KeyboardModifiers modifiers);
   /// Record a pending selection drag as one undoable move.
   void commitSelectionMove();
   /// Lock or unlock items (data + interaction flags), without history.
   void setItemsLocked(const QList<ItemId> &ids, bool locked);
   /// Apply a lock change and record it as one undoable step.
   void recordLockChange(const QList<ItemId> &ids, bool locked);
-  /// Put an image file under the drawing as the document's base image.
-  bool openBaseImage(const QString &fileName);
   /// Tools that add new items to the active layer.
   static bool createsItems(ShapeType shape);
   /// False (with a status message) when the active layer is hidden/locked.
@@ -649,6 +939,7 @@ private:
   void fitRectInView(const QRectF &rect);
   /// True if @p item (or its top-level group) or its layer is locked.
   bool isItemLocked(QGraphicsItem *item) const;
+  bool isLayerLocked(QGraphicsItem *item) const;
 
   /**
    * @brief Drop every in-progress drawing gesture and its preview items.

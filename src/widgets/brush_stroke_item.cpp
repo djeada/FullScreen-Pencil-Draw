@@ -4,6 +4,7 @@
  */
 #include "brush_stroke_item.h"
 #include <QPainter>
+#include <QPainterPathStroker>
 #include <QtMath>
 #include <algorithm>
 
@@ -26,25 +27,26 @@ void BrushStrokeItem::addPoint(const QPointF &scenePoint) {
   // Convert scene-point to item-local coordinates
   QPointF local = mapFromScene(scenePoint);
 
-  // Determine spacing: distance between consecutive stamps
-  qreal spacing = qMax(1.0, brushSize_ * tip_.stampSpacing());
-
-  if (!points_.isEmpty()) {
-    QPointF prev = points_.last();
-    qreal dx = local.x() - prev.x();
-    qreal dy = local.y() - prev.y();
-    qreal dist = qSqrt(dx * dx + dy * dy);
-    if (dist < spacing)
-      return; // not far enough for a new stamp
-  }
+  // Determine spacing: distance between consecutive stamps. The chisel is a
+  // thin blade, which needs close stamps to leave a solid ribbon.
+  const qreal factor = tip_.shape() == BrushTipShape::Chisel
+                           ? qMin(tip_.stampSpacing(), 0.06)
+                           : tip_.stampSpacing();
+  qreal spacing = qMax(1.0, brushSize_ * factor);
 
   if (points_.isEmpty()) {
     points_.append(local);
     initBuffer(local);
     stampPoint(local);
+    shape_ = QPainterPath();
     update();
     return;
   }
+
+  const QPointF prev = points_.last();
+  const qreal dist = QLineF(prev, local).length();
+  if (dist < spacing)
+    return; // not far enough for a new stamp
 
   // Grow the raster buffer only when the new stamp would leave it.
   if (!bounds_
@@ -54,8 +56,48 @@ void BrushStrokeItem::addPoint(const QPointF &scenePoint) {
     expandBuffer(local);
   }
 
-  points_.append(local);
-  stampPoint(local);
+  // A fast pointer jumps far between events: stamp all the way, or the
+  // stroke comes out as a row of dots.
+  const int steps = qCeil(dist / spacing);
+  for (int i = 1; i <= steps; ++i) {
+    const QPointF p = prev + (local - prev) * (qreal(i) / steps);
+    points_.append(p);
+    stampPoint(p);
+  }
+  shape_ = QPainterPath();
+  update();
+}
+
+void BrushStrokeItem::finishStroke() {
+  if (buffer_.isNull() || points_.isEmpty())
+    return;
+  const qreal r = stampRadius();
+  QRectF inked;
+  for (const QPointF &p : points_)
+    inked |= QRectF(p.x() - r, p.y() - r, 2 * r, 2 * r);
+  // Whole buffer pixels, so nothing is resampled.
+  const QRect area = inked.translated(-bounds_.topLeft())
+                         .toAlignedRect()
+                         .intersected(buffer_.rect());
+  if (area.isEmpty() || area == buffer_.rect())
+    return;
+  prepareGeometryChange();
+  buffer_ = buffer_.copy(area);
+  bounds_ =
+      QRectF(bounds_.topLeft() + QPointF(area.topLeft()), QSizeF(area.size()));
+  update();
+}
+
+void BrushStrokeItem::setColor(const QColor &color) {
+  if (color == color_)
+    return;
+  color_ = color;
+  tipImage_ = tip_.renderTip(brushSize_, color_, opacity_);
+  if (!buffer_.isNull()) {
+    QPainter painter(&buffer_);
+    painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+    painter.fillRect(buffer_.rect(), QColor(color_.rgb()));
+  }
   update();
 }
 
@@ -65,6 +107,7 @@ void BrushStrokeItem::restore(const QVector<QPointF> &points,
   points_ = points;
   buffer_ = image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
   bounds_ = QRectF(imageRect.topLeft(), QSizeF(buffer_.size()));
+  shape_ = QPainterPath();
   update();
 }
 
@@ -77,6 +120,31 @@ void BrushStrokeItem::setImage(const QImage &image) {
 }
 
 QRectF BrushStrokeItem::boundingRect() const { return bounds_; }
+
+QPainterPath BrushStrokeItem::shape() const {
+  if (points_.isEmpty())
+    return QGraphicsItem::shape();
+  if (shape_.isEmpty()) {
+    const qreal width = qMax<qreal>(brushSize_, 2.0);
+    // Stamps are far denser than hit testing needs.
+    QPainterPath line(points_.first());
+    QPointF last = points_.first();
+    for (const QPointF &p : points_) {
+      if (QLineF(last, p).length() >= width / 4.0) {
+        line.lineTo(p);
+        last = p;
+      }
+    }
+    line.lineTo(points_.last() + QPointF(0.01, 0.01));
+    QPainterPathStroker stroker;
+    stroker.setWidth(width * 1.1);
+    stroker.setCapStyle(Qt::RoundCap);
+    stroker.setJoinStyle(Qt::RoundJoin);
+    shape_ = stroker.createStroke(line);
+    shape_.setFillRule(Qt::WindingFill);
+  }
+  return shape_;
+}
 
 void BrushStrokeItem::paint(QPainter *painter,
                             const QStyleOptionGraphicsItem * /*option*/,

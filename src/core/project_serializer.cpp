@@ -3,6 +3,8 @@
  * @brief Implementation of the native project file serializer.
  */
 #include "project_serializer.h"
+#include "../widgets/architecture_elements.h"
+#include "../widgets/attachments.h"
 #include "../widgets/brush_stroke_item.h"
 #include "../widgets/electronics_elements.h"
 #include "../widgets/element_factory.h"
@@ -403,6 +405,8 @@ QJsonObject ProjectSerializer::serializeItem(QGraphicsItem *item,
   obj["z"] = item->zValue();
   obj["visible"] = item->isVisible();
   obj["opacity"] = item->opacity();
+  if (item->data(AppConstants::ItemOpacityDataKey).isValid())
+    obj["ownOpacity"] = Layer::ownOpacity(item);
   obj["transform"] = serializeTransform(item->transform());
   // QGraphicsItem keeps rotation/scale separately from transform().
   if (!qFuzzyIsNull(item->rotation()))
@@ -425,6 +429,12 @@ QJsonObject ProjectSerializer::serializeItem(QGraphicsItem *item,
     obj["type"] = "element";
     obj["elementId"] = elementId;
     obj["key"] = itemKey(item);
+    if (auto *arch = dynamic_cast<ArchitectureElementItem *>(item);
+        arch && arch->isRenamed())
+      obj["label"] = arch->label();
+    else if (auto *part = dynamic_cast<ElectronicsElementItem *>(item);
+             part && part->isRenamed())
+      obj["label"] = part->label();
   } else if (wire && wire->sourceElement() && wire->destElement() &&
              !wire->parentItem()) {
     // Resolved against the saved elements' keys once everything is loaded.
@@ -571,6 +581,10 @@ QJsonObject ProjectSerializer::serializeItem(QGraphicsItem *item,
     obj["text"] = latexItem->text();
     obj["textColor"] = latexItem->textColor().name(QColor::HexArgb);
     serializeFont(obj, latexItem->font());
+    if (latexItem->wrapWidth() > 0)
+      obj["wrapWidth"] = latexItem->wrapWidth();
+    if (latexItem->data(AppConstants::LineLabelDataKey).toBool())
+      obj["lineLabel"] = true;
   } else if (auto *pathTextItem = dynamic_cast<TextOnPathItem *>(item)) {
     obj["type"] = "textOnPath";
     obj["text"] = pathTextItem->text();
@@ -602,6 +616,9 @@ void ProjectSerializer::applyCommonItemProperties(QGraphicsItem *item,
   item->setZValue(obj["z"].toDouble(item->zValue()));
   item->setVisible(obj["visible"].toBool(true));
   item->setOpacity(obj["opacity"].toDouble(1.0));
+  if (obj.contains("ownOpacity"))
+    item->setData(AppConstants::ItemOpacityDataKey,
+                  obj["ownOpacity"].toDouble(1.0));
   item->setTransform(deserializeTransform(obj["transform"].toObject()));
   if (obj.contains("originX") || obj.contains("originY"))
     item->setTransformOriginPoint(obj["originX"].toDouble(),
@@ -639,8 +656,20 @@ QGraphicsItem *ProjectSerializer::deserializeItem(const QJsonObject &obj,
       return fail(QStringLiteral("unknown diagram element '%1'")
                       .arg(obj["elementId"].toString()));
     item->setData(kLoadedElementKeyData, obj["key"].toString());
+    if (obj.contains("label")) {
+      const QString label = obj["label"].toString();
+      if (auto *arch = dynamic_cast<ArchitectureElementItem *>(item))
+        arch->setLabel(label);
+      else if (auto *part = dynamic_cast<ElectronicsElementItem *>(item))
+        part->setLabel(label);
+    }
   } else if (type == "group") {
-    auto *group = new QGraphicsItemGroup();
+    const QJsonArray parts = obj["children"].toArray();
+    const bool arrow = parts.size() == 2 &&
+                       parts[0].toObject()["type"].toString() == "line" &&
+                       parts[1].toObject()["type"].toString() == "polygon";
+    QGraphicsItemGroup *group =
+        arrow ? new Attachments::ArrowGroup() : new QGraphicsItemGroup();
     item = group;
     // Add children while the group is still at the origin with an identity
     // transform, so their group-local positions are kept as-is.
@@ -743,7 +772,7 @@ QGraphicsItem *ProjectSerializer::deserializeItem(const QJsonObject &obj,
   } else if (type == "line") {
     QLineF l(obj["x1"].toDouble(), obj["y1"].toDouble(), obj["x2"].toDouble(),
              obj["y2"].toDouble());
-    auto *lineItem = new QGraphicsLineItem(l);
+    auto *lineItem = new Attachments::PlainLine(l);
     lineItem->setPen(deserializePen(obj["pen"].toObject()));
     item = lineItem;
   } else if (type == "pixmap") {
@@ -779,6 +808,9 @@ QGraphicsItem *ProjectSerializer::deserializeItem(const QJsonObject &obj,
     latexItem->setText(obj["text"].toString());
     latexItem->setTextColor(QColor(obj["textColor"].toString("#ff000000")));
     latexItem->setFont(deserializeFont(obj));
+    latexItem->setWrapWidth(obj["wrapWidth"].toDouble(0));
+    if (obj["lineLabel"].toBool())
+      latexItem->setData(AppConstants::LineLabelDataKey, true);
     item = latexItem;
   } else if (type == "textOnPath") {
     auto *pathTextItem = new TextOnPathItem();
@@ -843,6 +875,8 @@ QByteArray ProjectSerializer::serializeProject(ItemStore *itemStore,
   canvasObj["width"] = sceneRect.width();
   canvasObj["height"] = sceneRect.height();
   canvasObj["backgroundColor"] = backgroundColor.name(QColor::HexArgb);
+  if (options.pageFixed)
+    canvasObj["pageFixed"] = true;
   root["canvas"] = canvasObj;
 
   // The opened base image sits under every layer; losing it on save would
@@ -1148,6 +1182,7 @@ bool ProjectSerializer::loadProject(const QString &filePath,
                      canvasObj["width"].toDouble(1920),
                      canvasObj["height"].toDouble(1080));
   backgroundColor = QColor(canvasObj["backgroundColor"].toString("#ffffffff"));
+  loadedExtras.pageFixed = canvasObj["pageFixed"].toBool(false);
   scene->setSceneRect(sceneRect);
 
   // Layers

@@ -37,6 +37,9 @@ public:
   explicit Tool(SceneRenderer *renderer);
   virtual ~Tool();
 
+  /// Make @p pen solid, dashed or dotted.
+  static void applyStrokeStyle(QPen &pen, Qt::PenStyle style);
+
   /**
    * @brief Get the name of this tool
    * @return QString The tool name for display purposes
@@ -133,6 +136,13 @@ public:
   virtual bool itemsSelectable() const { return true; }
 
 protected:
+  /// The current pen in the outline style chosen for shapes, which the
+  /// renderer keeps in its scene's "strokeStyle" property.
+  QPen shapePen() const;
+  /// The chosen text size ("textPointSize" scene property), or one that
+  /// follows the brush size.
+  int textPointSize() const;
+
   SceneRenderer *renderer_;
 };
 

@@ -27,6 +27,10 @@ not keep after the export finishes.
 
 ## Format-specific rules
 
+- **What is exported.** A document with a page (one started from a picture,
+  from New Canvas with a size, or cropped) exports exactly that page;
+  anything outside it is left out. Without a page, and for Export Selection,
+  the export is fitted to the objects.
 - **Text.** Plain text is written as real (selectable) text in SVG and
   PDF. Text containing LaTeX math (`$...$`) and Mermaid diagrams are drawn
   from rendered images inside the app, so SVG and PDF embed them as images.

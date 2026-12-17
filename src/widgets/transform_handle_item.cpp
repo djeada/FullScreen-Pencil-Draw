@@ -8,13 +8,19 @@
 #include "../core/item_store.h"
 #include "../core/scene_renderer.h"
 #include "../core/transform_action.h"
+#include "attachments.h"
+#include "brush_stroke_item.h"
 #include "latex_text_item.h"
+#include "wire_item.h"
 #include <QCursor>
+#include <QGraphicsItemGroup>
 #include <QGraphicsScene>
 #include <QGraphicsView>
 #include <QPainter>
 #include <QPainterPath>
 #include <QtMath>
+#include <cmath>
+#include <utility>
 
 namespace {
 qreal textScaleForHandle(HandleType handle, qreal scaleX, qreal scaleY) {
@@ -42,6 +48,41 @@ qreal effectivePointSize(const QFont &font) {
   }
   return (size > 0.0) ? size : 14.0;
 }
+
+bool isCornerHandle(HandleType handle) {
+  return handle == HandleType::TopLeft || handle == HandleType::TopRight ||
+         handle == HandleType::BottomLeft || handle == HandleType::BottomRight;
+}
+
+// Geometry that still looks right when stretched: shapes, lines, strokes and
+// arrows. Pictures, writing and diagram symbols do not.
+bool canStretch(const QGraphicsItem *item) {
+  if (dynamic_cast<const QAbstractGraphicsShapeItem *>(item) ||
+      dynamic_cast<const QGraphicsLineItem *>(item) ||
+      dynamic_cast<const BrushStrokeItem *>(item))
+    return true;
+  if (!dynamic_cast<const QGraphicsItemGroup *>(item))
+    return false;
+  const QList<QGraphicsItem *> children = item->childItems();
+  for (const QGraphicsItem *child : children) {
+    if (!canStretch(child))
+      return false;
+  }
+  return !children.isEmpty();
+}
+
+QPointF cornerOf(const QRectF &r, HandleType handle) {
+  switch (handle) {
+  case HandleType::TopLeft:
+    return r.topLeft();
+  case HandleType::TopRight:
+    return r.topRight();
+  case HandleType::BottomLeft:
+    return r.bottomLeft();
+  default:
+    return r.bottomRight();
+  }
+}
 } // namespace
 
 TransformHandleItem::TransformHandleItem(const ItemId &targetId,
@@ -53,6 +94,7 @@ TransformHandleItem::TransformHandleItem(const ItemId &targetId,
       isTransforming_(false), activeHandle_(HandleType::None),
       wasMovable_(false), wasSelectable_(false), cachedTargetBounds_(),
       previousTargetBounds_() {
+  ofSelection_ = !targetId.isValid();
   setAcceptHoverEvents(true);
   setFlag(QGraphicsItem::ItemIsSelectable, false);
   setFlag(QGraphicsItem::ItemIsMovable, false);
@@ -169,6 +211,17 @@ QPainterPath TransformHandleItem::shape() const {
 }
 
 QRectF TransformHandleItem::targetBoundsInScene() const {
+  if (ofSelection_) {
+    QRectF all;
+    if (!scene())
+      return all;
+    const QList<QGraphicsItem *> selected = scene()->selectedItems();
+    for (const QGraphicsItem *item : selected)
+      if (!item->parentItem() && item->type() != Type &&
+          item->type() != WireItem::Type)
+        all |= item->sceneBoundingRect();
+    return all;
+  }
   QGraphicsItem *target = resolveTargetItem();
   if (!target)
     return QRectF();
@@ -181,7 +234,9 @@ qreal TransformHandleItem::viewScale() const {
   const QList<QGraphicsView *> views = scene()->views();
   for (QGraphicsView *view : views) {
     if (view && view->isVisible()) {
-      const qreal s = view->transform().m11();
+      // The view's zoom, however it is turned.
+      const qreal s =
+          std::hypot(view->transform().m11(), view->transform().m12());
       if (s > 0.0001)
         return s;
     }
@@ -385,6 +440,13 @@ void TransformHandleItem::hoverMoveEvent(QGraphicsSceneHoverEvent *event) {
   } else {
     unsetCursor();
   }
+  QString hint;
+  if (handle == HandleType::Rotate)
+    hint = tr("Drag to rotate (Shift: 15\u00b0 steps)");
+  else if (isCornerHandle(handle))
+    hint = keepsAspectByDefault() ? tr("Drag to resize (Shift: stretch freely)")
+                                  : tr("Drag to resize (Shift: keep shape)");
+  setToolTip(hint);
   QGraphicsObject::hoverMoveEvent(event);
 }
 
@@ -426,6 +488,8 @@ void TransformHandleItem::mousePressEvent(QGraphicsSceneMouseEvent *event) {
   event->accept();
   isTransforming_ = true;
   lastMousePos_ = event->scenePos();
+  pressPos_ = event->scenePos();
+  appliedRotation_ = 0.0;
 
   // Store original state for undo
   QGraphicsItem *target = resolveTargetItem();
@@ -440,6 +504,10 @@ void TransformHandleItem::mousePressEvent(QGraphicsSceneMouseEvent *event) {
     wasMovable_ = target->flags() & QGraphicsItem::ItemIsMovable;
     wasSelectable_ = target->flags() & QGraphicsItem::ItemIsSelectable;
     target->setFlag(QGraphicsItem::ItemIsMovable, false);
+  } else if (ofSelection_) {
+    originalTransform_ = QTransform();
+    originalBounds_ = targetBoundsInScene();
+    transformOrigin_ = originalBounds_.center();
   }
 
   emit transformStarted();
@@ -455,9 +523,9 @@ void TransformHandleItem::mouseMoveEvent(QGraphicsSceneMouseEvent *event) {
 
   bool applied = true;
   if (activeHandle_ == HandleType::Rotate) {
-    applyRotation(event->scenePos());
+    applyRotation(event->scenePos(), event->modifiers());
   } else {
-    applied = applyResize(event->scenePos());
+    applied = applyResize(event->scenePos(), event->modifiers());
   }
 
   // A rejected step (below the minimum size) keeps the reference point, so
@@ -492,13 +560,29 @@ void TransformHandleItem::mouseReleaseEvent(QGraphicsSceneMouseEvent *event) {
   emit transformCompleted();
 }
 
-bool TransformHandleItem::applyResize(const QPointF &mousePos) {
+bool TransformHandleItem::keepsAspectByDefault() const {
+  // The other selected items follow this resize, so they count too.
+  QList<QGraphicsItem *> items =
+      scene() ? scene()->selectedItems() : QList<QGraphicsItem *>();
+  if (QGraphicsItem *target = resolveTargetItem())
+    items.append(target);
+  for (const QGraphicsItem *item : std::as_const(items)) {
+    if (item->type() != WireItem::Type && !canStretch(item))
+      return true;
+  }
+  return false;
+}
+
+bool TransformHandleItem::applyResize(const QPointF &mousePos,
+                                      Qt::KeyboardModifiers modifiers) {
   QGraphicsItem *target = resolveTargetItem();
-  if (!target)
+  if (!target && !ofSelection_)
     return false;
 
-  QRectF currentBounds = targetBoundsInScene();
-  QPointF delta = mousePos - lastMousePos_;
+  // Always from the box as it was grabbed: text does not scale evenly, so
+  // step-by-step scaling would depend on the path the mouse took.
+  const QRectF currentBounds = originalBounds_;
+  const QPointF delta = mousePos - pressPos_;
 
   // Calculate new bounds based on which handle is being dragged
   QRectF newBounds = currentBounds;
@@ -530,6 +614,32 @@ bool TransformHandleItem::applyResize(const QPointF &mousePos) {
     break;
   default:
     return false;
+  }
+
+  if (isCornerHandle(activeHandle_) && !originalBounds_.isEmpty() &&
+      keepsAspectByDefault() != bool(modifiers & Qt::ShiftModifier)) {
+    // One factor for both axes, measured along the diagonal from the size at
+    // the press so that the corner stays near the cursor.
+    const HandleType opposite =
+        activeHandle_ == HandleType::TopLeft      ? HandleType::BottomRight
+        : activeHandle_ == HandleType::TopRight   ? HandleType::BottomLeft
+        : activeHandle_ == HandleType::BottomLeft ? HandleType::TopRight
+                                                  : HandleType::TopLeft;
+    const QPointF anchored = cornerOf(originalBounds_, opposite);
+    const QPointF diagonal =
+        cornerOf(originalBounds_, activeHandle_) - anchored;
+    const QPointF wanted = diagonal + (mousePos - pressPos_);
+    const qreal factor = QPointF::dotProduct(wanted, diagonal) /
+                         QPointF::dotProduct(diagonal, diagonal);
+    if (factor <= 0.0)
+      return false;
+    const QSizeF size = originalBounds_.size() * factor;
+    const QPointF fixed = cornerOf(currentBounds, opposite);
+    const qreal signX = diagonal.x() < 0 ? -1.0 : 1.0;
+    const qreal signY = diagonal.y() < 0 ? -1.0 : 1.0;
+    newBounds = QRectF(fixed, fixed + QPointF(signX * size.width(),
+                                              signY * size.height()))
+                    .normalized();
   }
 
   // Ensure a minimum size, but only along the axes this handle changes and
@@ -586,6 +696,8 @@ bool TransformHandleItem::applyResize(const QPointF &mousePos) {
     break;
   }
 
+  emit resizeRestarted();
+
   // Handle text items specially - adjust font size instead of transform scaling
   if (LatexTextItem *textItem = dynamic_cast<LatexTextItem *>(target)) {
     // Use axis-aware scale so side handles feel as responsive as corner
@@ -613,16 +725,103 @@ bool TransformHandleItem::applyResize(const QPointF &mousePos) {
   }
 
   // Apply scale transformation for non-text items
-  scaleInScene(target, scaleX, scaleY, anchor);
+  if (target)
+    scaleInScene(target, scaleX, scaleY, anchor);
 
   // Emit signal for other selected items to follow
   emit resizeApplied(scaleX, scaleY, anchor);
   return true;
 }
 
+QVariant TransformHandleItem::geometryOf(QGraphicsItem *item) {
+  if (!item || item->rotation() != 0.0 || item->scale() != 1.0 ||
+      !item->transformations().isEmpty())
+    return {};
+  // Mirrored or turned by quarter turns, the shape's sides still lie along
+  // the page, so its geometry can be stretched. Any other angle cannot.
+  const QTransform t = item->sceneTransform();
+  const auto zero = [](qreal v) { return std::abs(v) < 1e-6; };
+  if (!(zero(t.m12()) && zero(t.m21())) && !(zero(t.m11()) && zero(t.m22())))
+    return {};
+  if (const Attachments::Connector connector = Attachments::asConnector(item))
+    return Attachments::sceneLine(connector);
+  if (auto *rect = dynamic_cast<QGraphicsRectItem *>(item))
+    return rect->rect();
+  if (auto *ellipse = dynamic_cast<QGraphicsEllipseItem *>(item))
+    return ellipse->rect();
+  if (auto *polygon = dynamic_cast<QGraphicsPolygonItem *>(item))
+    return QVariant::fromValue(polygon->polygon());
+  return {};
+}
+
+void TransformHandleItem::setGeometry(QGraphicsItem *item,
+                                      const QVariant &geometry) {
+  if (!item || !geometry.isValid())
+    return;
+  if (const Attachments::Connector connector = Attachments::asConnector(item))
+    Attachments::setSceneLine(connector, geometry.toLineF());
+  else if (auto *rect = dynamic_cast<QGraphicsRectItem *>(item))
+    rect->setRect(geometry.toRectF());
+  else if (auto *ellipse = dynamic_cast<QGraphicsEllipseItem *>(item))
+    ellipse->setRect(geometry.toRectF());
+  else if (auto *polygon = dynamic_cast<QGraphicsPolygonItem *>(item))
+    polygon->setPolygon(geometry.value<QPolygonF>());
+}
+
+namespace {
+/// Scale the geometry of a shape, line or arrow along the scene axes about
+/// @p anchor, leaving its pen as it is. False for other items.
+bool scaleGeometry(QGraphicsItem *item, qreal sx, qreal sy,
+                   const QPointF &anchor) {
+  if (sx <= 0 || sy <= 0)
+    return false; // mirroring is a transform
+  const QVariant geometry = TransformHandleItem::geometryOf(item);
+  if (!geometry.isValid())
+    return false;
+  const auto scaled = [&](const QPointF &p) {
+    return QPointF(anchor.x() + (p.x() - anchor.x()) * sx,
+                   anchor.y() + (p.y() - anchor.y()) * sy);
+  };
+  if (geometry.typeId() == QMetaType::QLineF) {
+    const QLineF line = geometry.toLineF();
+    TransformHandleItem::setGeometry(
+        item, QLineF(scaled(line.p1()), scaled(line.p2())));
+    return true;
+  }
+  const bool isPolygon = geometry.typeId() != QMetaType::QRectF;
+  const QRectF old = isPolygon ? geometry.value<QPolygonF>().boundingRect()
+                               : geometry.toRectF();
+  // The box that is dragged includes the outline's width, which stays.
+  const QRectF outer = item->sceneBoundingRect();
+  const QRectF inner = item->mapRectToScene(old);
+  QRectF next =
+      QRectF(scaled(outer.topLeft()), scaled(outer.bottomRight())).normalized();
+  next.adjust(inner.left() - outer.left(), inner.top() - outer.top(),
+              inner.right() - outer.right(), inner.bottom() - outer.bottom());
+  next.setWidth(qMax(1.0, next.width()));
+  next.setHeight(qMax(1.0, next.height()));
+  const QRectF local = item->mapRectFromScene(next);
+  if (!isPolygon) {
+    TransformHandleItem::setGeometry(item, local);
+    return true;
+  }
+  QPolygonF points = geometry.value<QPolygonF>();
+  for (QPointF &p : points)
+    p = QPointF(
+        local.left() +
+            (old.width() > 0 ? (p.x() - old.left()) / old.width() : 0.0) *
+                local.width(),
+        local.top() +
+            (old.height() > 0 ? (p.y() - old.top()) / old.height() : 0.0) *
+                local.height());
+  TransformHandleItem::setGeometry(item, QVariant::fromValue(points));
+  return true;
+}
+} // namespace
+
 void TransformHandleItem::scaleInScene(QGraphicsItem *item, qreal sx, qreal sy,
                                        const QPointF &anchor) {
-  if (!item)
+  if (!item || scaleGeometry(item, sx, sy, anchor))
     return;
   if (item->parentItem() || item->rotation() != 0.0 || item->scale() != 1.0 ||
       !item->transformations().isEmpty()) {
@@ -654,9 +853,10 @@ void TransformHandleItem::scaleInScene(QGraphicsItem *item, qreal sx, qreal sy,
   item->setTransform(item->transform() * toScene * sceneScale * fromScene);
 }
 
-void TransformHandleItem::applyRotation(const QPointF &mousePos) {
+void TransformHandleItem::applyRotation(const QPointF &mousePos,
+                                        Qt::KeyboardModifiers modifiers) {
   QGraphicsItem *target = resolveTargetItem();
-  if (!target)
+  if (!target && !ofSelection_)
     return;
 
   // Use the pivot captured at press; recomputing the center of the
@@ -665,21 +865,30 @@ void TransformHandleItem::applyRotation(const QPointF &mousePos) {
                              ? originalBounds_.center()
                              : targetBoundsInScene().center();
 
-  // Calculate angles
-  QLineF lineToLast(center, lastMousePos_);
-  QLineF lineToCurrent(center, mousePos);
-  qreal angleDelta = lineToCurrent.angle() - lineToLast.angle();
+  // Clockwise on screen (QLineF angles run counter-clockwise).
+  qreal turned =
+      QLineF(center, pressPos_).angle() - QLineF(center, mousePos).angle();
+  if (modifiers & Qt::ShiftModifier) {
+    // Snap the resulting angle of the item, not just the amount turned.
+    const qreal initial = qRadiansToDegrees(
+        std::atan2(originalTransform_.m12(), originalTransform_.m11()));
+    turned = std::round((initial + turned) / 15.0) * 15.0 - initial;
+  }
+  const qreal angleDelta = turned - appliedRotation_;
+  appliedRotation_ = turned;
+
+  if (!target) { // the whole selection turns
+    emit rotationApplied(angleDelta, center);
+    return;
+  }
 
   // Get the center in item coordinates
   QPointF localCenter = target->mapFromScene(center);
 
   // Create rotation transform around center
-  // Note: Qt's coordinate system has y-axis pointing downward, which reverses
-  // the direction of positive rotation compared to mathematical convention.
-  // We negate angleDelta to get the expected rotation direction.
   QTransform rotateTransform;
   rotateTransform.translate(localCenter.x(), localCenter.y());
-  rotateTransform.rotate(-angleDelta);
+  rotateTransform.rotate(angleDelta);
   rotateTransform.translate(-localCenter.x(), -localCenter.y());
 
   QTransform t = target->transform();
@@ -691,5 +900,5 @@ void TransformHandleItem::applyRotation(const QPointF &mousePos) {
   target->setPos(target->pos() + posAdjust);
 
   // Emit signal for other selected items to follow
-  emit rotationApplied(-angleDelta, center);
+  emit rotationApplied(angleDelta, center);
 }

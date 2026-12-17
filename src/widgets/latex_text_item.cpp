@@ -4,6 +4,7 @@
  * editing.
  */
 #include "latex_text_item.h"
+#include "../core/scene_utils.h"
 #include "latex_source.h"
 #include <QAbstractTextDocumentLayout>
 #include <QApplication>
@@ -17,8 +18,8 @@
 #include <QRegularExpression>
 #include <QStyleOptionGraphicsItem>
 #include <QTextDocument>
+#include <QTextOption>
 #include <cmath>
-#include <functional>
 
 #ifdef HAVE_QT_WEBENGINE
 #include "../core/katex_renderer.h"
@@ -355,72 +356,52 @@ static QString plainTextToHtmlPreservingNewlines(QString text) {
 }
 
 // LatexTextEdit implementation
-// No font in the stylesheet: it would override setFont(), and the editor must
-// show the item's own font and size so text does not change on commit.
-// (Qt style sheets also have no box-shadow / line-height; they only warned.)
+// (Qt style sheets have no box-shadow / line-height; they only warned.)
 LatexTextEdit::LatexTextEdit(QWidget *parent) : QTextEdit(parent) {
-  setFrameStyle(QFrame::Box);
-  setLineWidth(2);
-  setStyleSheet(
-      "QTextEdit {"
-      "  background-color: #1a1a24;"
-      "  color: #e0e6f4;"
-      "  border: 1px solid #4a5568;"
-      "  border-radius: 8px;"
-      "  padding: 10px 12px;"
-      "  selection-background-color: #3d4f6f;"
-      "  selection-color: #ffffff;"
-      "}"
-      "QTextEdit:focus {"
-      "  border: 1.5px solid #6b8cce;"
-      "  background-color: #1e1e2e;"
-      "}"
-      "QScrollBar:vertical {"
-      "  background: #252535;"
-      "  width: 8px;"
-      "  border-radius: 4px;"
-      "  margin: 2px;"
-      "}"
-      "QScrollBar::handle:vertical {"
-      "  background: #4a5568;"
-      "  border-radius: 4px;"
-      "  min-height: 24px;"
-      "}"
-      "QScrollBar::handle:vertical:hover {"
-      "  background: #6b7b8f;"
-      "}"
-      "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {"
-      "  height: 0px;"
-      "}"
-      "QScrollBar:horizontal {"
-      "  background: #252535;"
-      "  height: 8px;"
-      "  border-radius: 4px;"
-      "  margin: 2px;"
-      "}"
-      "QScrollBar::handle:horizontal {"
-      "  background: #4a5568;"
-      "  border-radius: 4px;"
-      "  min-width: 24px;"
-      "}"
-      "QScrollBar::handle:horizontal:hover {"
-      "  background: #6b7b8f;"
-      "}"
-      "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {"
-      "  width: 0px;"
-      "}");
-  setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-  setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-  setPlaceholderText(
-      "Type here... Use $...$ for LaTeX math\n"
-      "Examples: $\\alpha + \\beta$, $x^2 + y^2 = r^2$, $\\frac{a}{b}$");
+  setFrameStyle(QFrame::NoFrame);
+  // No wrapping: the item renders lines as typed, so the editor must too. It
+  // grows with the text (LatexTextItem::resizeEditor) instead of scrolling.
+  setLineWrapMode(QTextEdit::NoWrap);
+  setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  setStyleSheet("QTextEdit {"
+                "  background-color: #1a1a24;"
+                "  color: #e0e6f4;"
+                "  border: 1px solid #4a5568;"
+                "  border-radius: 6px;"
+                "  padding: 4px 6px;"
+                "  selection-background-color: #3d4f6f;"
+                "  selection-color: #ffffff;"
+                "}"
+                "QTextEdit:focus {"
+                "  border: 1px solid #6b8cce;"
+                "  background-color: #1e1e2e;"
+                "}");
+  setPlaceholderText(tr("Text, or $x^2$ for math\n"
+                        "Ctrl+Enter: done    Esc: cancel"));
 }
 
+// The editor must show the item's own font so text does not change on commit.
+// The application style sheet sets a font family on every widget, which beats
+// setFont(), so the family has to be repeated in this widget's own sheet.
+void LatexTextEdit::setItemFont(const QFont &font) {
+  if (baseStyleSheet_.isEmpty())
+    baseStyleSheet_ = styleSheet();
+  QString family = font.family();
+  family.remove(QLatin1Char('"'));
+  setStyleSheet(
+      baseStyleSheet_ +
+      QStringLiteral("QTextEdit { font-family: \"%1\"; }").arg(family));
+  setFont(font);
+}
 void LatexTextEdit::focusOutEvent(QFocusEvent *event) {
   QTextEdit::focusOutEvent(event);
-  // Focus lost to a popup (color picker, combo list) must not close the
-  // editor – only real focus changes finish editing.
+  // Only moving on to something else finishes editing. Popups, the menu bar,
+  // dialogs and switching to another application (say, to copy a formula)
+  // leave the editor open.
   if (event->reason() == Qt::PopupFocusReason ||
+      event->reason() == Qt::MenuBarFocusReason ||
+      event->reason() == Qt::ActiveWindowFocusReason ||
       event->reason() == Qt::OtherFocusReason) {
     return;
   }
@@ -432,8 +413,8 @@ void LatexTextEdit::keyPressEvent(QKeyEvent *event) {
     emit editingCancelled();
     return;
   }
-  // Ctrl+Enter or just Enter (without Shift) finishes editing
-  if (event->key() == Qt::Key_Return &&
+  // Ctrl+Enter finishes editing (plain Enter starts a new line)
+  if ((event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) &&
       (event->modifiers() & Qt::ControlModifier)) {
     emit editingFinished();
     return;
@@ -505,8 +486,8 @@ LatexTextItem::~LatexTextItem() {
 
 QRectF LatexTextItem::boundingRect() const {
   if (isEditing_ && textEdit_) {
-    return QRectF(0, 0, textEdit_->width() + PADDING * 2,
-                  textEdit_->height() + PADDING * 2);
+    // The editor sits at (3, 5); keep the same margin around it.
+    return QRectF(0, 0, textEdit_->width() + 6, textEdit_->height() + 10);
   }
   return contentRect_.adjusted(-PADDING, -PADDING, PADDING, PADDING);
 }
@@ -527,34 +508,52 @@ void LatexTextItem::paint(QPainter *painter,
     return;
   }
 
+  painter->save();
+  unmirror(*painter, mirrorOf(*painter), visibleCentre());
+
   // Vector targets (SVG / PDF export, printing) get real text for plain
   // text, so it stays selectable and sharp; only LaTeX math is an image.
   const QPaintEngine *engine = painter->paintEngine();
   const bool vectorTarget = engine && (engine->type() == QPaintEngine::SVG ||
                                        engine->type() == QPaintEngine::Pdf ||
                                        engine->type() == QPaintEngine::Picture);
-  if (vectorTarget && !text_.isEmpty() && !hasLatex()) {
-    QTextDocument doc;
-    doc.setDefaultFont(font_);
-    doc.setHtml(plainTextToHtmlPreservingNewlines(text_));
-    doc.setTextWidth(-1); // No word wrap, same as renderLatex()
-    QAbstractTextDocumentLayout::PaintContext ctx;
-    ctx.palette.setColor(QPalette::Text, textColor_);
+  if (fallbackDoc_) {
+    // Drawn as text, so it stays sharp at any zoom and in PDF/SVG.
     painter->save();
     painter->translate(PADDING, PADDING);
-    doc.documentLayout()->draw(painter, ctx);
+    if (vectorTarget && documentHasMath_) {
+      // Exports embed math as an image (and say so); draw it oversized.
+      constexpr qreal kScale = 4.0;
+      QPixmap image((contentRect_.size() * kScale).toSize());
+      image.setDevicePixelRatio(kScale);
+      image.fill(Qt::transparent);
+      QPainter imagePainter(&image);
+      imagePainter.setRenderHint(QPainter::Antialiasing, true);
+      imagePainter.setRenderHint(QPainter::TextAntialiasing, true);
+      drawDocument(&imagePainter);
+      imagePainter.end();
+      painter->drawPixmap(contentRect_, image, QRectF(image.rect()));
+    } else {
+      drawDocument(painter);
+    }
     painter->restore();
   } else if (!renderedContent_.isNull()) {
     // Drawn into contentRect_, which is scaled ahead of a pending re-render
     // (e.g. while resizing) so the old image tracks the new size meanwhile.
+    // KaTeX renders opaque colours, so apply the text opacity here.
+    painter->save();
+    painter->setOpacity(painter->opacity() * textColor_.alphaF());
     painter->drawPixmap(contentRect_.translated(PADDING, PADDING),
                         renderedContent_, QRectF(renderedContent_.rect()));
+    painter->restore();
   } else if (!text_.isEmpty()) {
     // Fallback: draw plain text if rendering failed
     painter->setFont(font_);
     painter->setPen(textColor_);
     painter->drawText(contentRect_, Qt::AlignLeft | Qt::AlignVCenter, text_);
   }
+
+  painter->restore();
 
   // Draw selection highlight with refined styling
   const bool selected = option && (option->state & QStyle::State_Selected);
@@ -593,7 +592,18 @@ void LatexTextItem::setText(const QString &text) {
   emit textChanged();
 }
 
+void LatexTextItem::setWrapWidth(qreal width) {
+  width = qMax<qreal>(0, width);
+  if (qFuzzyCompare(wrapWidth_ + 1, width + 1))
+    return;
+  prepareGeometryChange();
+  wrapWidth_ = width;
+  renderContent();
+  update();
+}
+
 void LatexTextItem::setTextColor(const QColor &color) {
+  prepareGeometryChange();
   textColor_ = color;
   renderContent();
   update();
@@ -608,7 +618,9 @@ void LatexTextItem::setFont(const QFont &font) {
   prepareGeometryChange();
   font_ = font;
   if (textEdit_) {
-    textEdit_->setFont(font_);
+    textEdit_->setItemFont(font_);
+    if (isEditing_)
+      resizeEditor();
   }
   renderContent();
   // Applied now against the (possibly scaled preview) layout; a pending KaTeX
@@ -625,13 +637,13 @@ void LatexTextItem::startEditing() {
   if (isEditing_)
     return;
 
-  isEditing_ = true;
   prepareGeometryChange();
+  isEditing_ = true;
 
   // Create the text edit widget if it doesn't exist
   if (!proxyWidget_) {
     textEdit_ = new LatexTextEdit();
-    textEdit_->setFont(font_);
+    textEdit_->setItemFont(font_);
     connect(textEdit_, &LatexTextEdit::editingFinished, this,
             &LatexTextItem::onEditingFinished);
     connect(textEdit_, &LatexTextEdit::editingCancelled, this,
@@ -639,18 +651,19 @@ void LatexTextItem::startEditing() {
 
     proxyWidget_ = new QGraphicsProxyWidget(this);
     proxyWidget_->setWidget(textEdit_);
+    connect(textEdit_, &QTextEdit::textChanged, this,
+            &LatexTextItem::resizeEditor);
   }
 
   // Set the current text
   textEdit_->setPlainText(text_);
 
-  // Calculate size based on content
-  QFontMetrics fm(font_);
-  int textWidth = qMax(EDIT_MIN_WIDTH, fm.horizontalAdvance(text_) + 50);
-  int textHeight = qMax(EDIT_MIN_HEIGHT, fm.height() * 3);
-  textEdit_->setFixedSize(textWidth, textHeight);
+  resizeEditor();
 
-  proxyWidget_->setPos(PADDING, PADDING);
+  // Put the editor's text where the rendered text is, so nothing jumps:
+  // border + padding + document margin inside the editor, against the item's
+  // padding + document margin.
+  proxyWidget_->setPos(PADDING + 4 - 11, PADDING + 4 - 9);
   proxyWidget_->setEnabled(true);
   proxyWidget_->show();
 
@@ -668,6 +681,35 @@ void LatexTextItem::startEditing() {
       Qt::QueuedConnection);
 
   update();
+}
+
+void LatexTextItem::resizeEditor() {
+  if (!textEdit_ || !proxyWidget_)
+    return;
+  const QFontMetrics fm(textEdit_->font());
+  int placeholderWidth = 0;
+  const QStringList hint = textEdit_->placeholderText().split(u'\n');
+  for (const QString &line : hint)
+    placeholderWidth = qMax(placeholderWidth, fm.horizontalAdvance(line));
+
+  // Chrome: 1px border, 6/4px padding, 4px document margin, room for cursor.
+  const QTextDocument *doc = textEdit_->document();
+  const int textWidth = static_cast<int>(std::ceil(doc->idealWidth()));
+  const int textHeight = static_cast<int>(std::ceil(doc->size().height()));
+  const QSize size(
+      qMax(textWidth, placeholderWidth + 8) + 26,
+      qMax(textHeight, static_cast<int>(hint.size()) * fm.lineSpacing() + 8) +
+          12);
+  if (size == textEdit_->size() && proxyWidget_->size().toSize() == size)
+    return;
+  prepareGeometryChange();
+  textEdit_->setFixedSize(size);
+  // The proxy keeps the minimum size it read when the editor was embedded,
+  // which left a dead strip under a small editor.
+  proxyWidget_->setMinimumSize(size);
+  proxyWidget_->setMaximumSize(size);
+  proxyWidget_->resize(size);
+  textEdit_->ensureCursorVisible();
 }
 
 bool LatexTextItem::hasLatex() const {
@@ -691,6 +733,23 @@ QVariant LatexTextItem::itemChange(GraphicsItemChange change,
   return QGraphicsObject::itemChange(change, value);
 }
 
+void LatexTextItem::closeEditor() {
+  // A hidden editor would still count towards the bounds of a group holding
+  // the item, and be selected, grouped and copied along with it.
+  if (!proxyWidget_)
+    return;
+  QGraphicsProxyWidget *proxy = proxyWidget_;
+  proxyWidget_ = nullptr;
+  textEdit_ = nullptr;
+  proxy->hide();
+  proxy->setEnabled(false);
+  if (proxy->scene())
+    proxy->scene()->removeItem(proxy);
+  else
+    proxy->setParentItem(nullptr);
+  proxy->deleteLater(); // with its widget; possibly inside its key event
+}
+
 void LatexTextItem::onEditingFinished() { finishEditing(); }
 
 void LatexTextItem::onEditingCancelled() {
@@ -703,12 +762,9 @@ void LatexTextItem::onEditingCancelled() {
     return;
   }
   // Revert to previous text and stop editing
-  isEditing_ = false;
-  if (proxyWidget_) {
-    proxyWidget_->hide();
-    proxyWidget_->setEnabled(false);
-  }
   prepareGeometryChange();
+  isEditing_ = false;
+  closeEditor();
   update();
   // Owners clean up items whose edit was aborted before any content was
   // committed (prevents invisible empty items from lingering in the scene).
@@ -727,6 +783,7 @@ void LatexTextItem::onKatexRenderComplete(quintptr requestId,
 
   if (success && !pixmap.isNull()) {
     prepareGeometryChange();
+    fallbackDoc_.reset();
     renderedContent_ = pixmap;
     renderedPointSize_ = pendingPointSize_;
     contentRect_ = QRectF(0, 0, pixmap.width() / pixmap.devicePixelRatio(),
@@ -735,10 +792,7 @@ void LatexTextItem::onKatexRenderComplete(quintptr requestId,
   } else {
     // Fallback to Unicode rendering on failure
     prepareGeometryChange();
-    renderedContent_ = renderLatex(text_);
-    renderedPointSize_ = 0;
-    contentRect_ =
-        QRectF(0, 0, renderedContent_.width(), renderedContent_.height());
+    layoutDocument();
     update();
   }
   applyPendingAnchor();
@@ -767,25 +821,25 @@ void LatexTextItem::finishEditing() {
   if (!isEditing_)
     return;
 
+  prepareGeometryChange();
   isEditing_ = false;
 
   // Get the text from the editor
+  const QString previous = text_;
   if (textEdit_) {
     text_ = textEdit_->toPlainText();
   }
 
-  // Hide the editor
-  if (proxyWidget_) {
-    proxyWidget_->hide();
-    proxyWidget_->setEnabled(false);
-  }
-
-  prepareGeometryChange();
+  closeEditor();
   renderContent();
   update();
 
+  // Looking at a label without changing it must not mark the drawing dirty.
+  const bool changed = text_ != previous;
+  QPointer<LatexTextItem> self(this);
   emit editingFinished();
-  emit textChanged();
+  if (self && changed)
+    emit textChanged();
 }
 
 void LatexTextItem::renderContent() {
@@ -799,6 +853,7 @@ void LatexTextItem::renderContent() {
 #endif
   if (text_.isEmpty()) {
     renderedContent_ = QPixmap();
+    fallbackDoc_.reset();
     contentRect_ = QRectF(0, 0, MIN_WIDTH, MIN_HEIGHT);
     return;
   }
@@ -827,6 +882,7 @@ void LatexTextItem::renderContent() {
     QPixmap cached = KatexRenderer::instance().getCached(latex, textColor_,
                                                          katexPixelSize, false);
     if (!cached.isNull()) {
+      fallbackDoc_.reset();
       renderedContent_ = cached;
       renderedPointSize_ = pointSize;
       contentRect_ = QRectF(
@@ -847,7 +903,7 @@ void LatexTextItem::renderContent() {
     // (collapsing to a placeholder made resizing flicker), scaled to the new
     // font size so a resize follows the mouse instantly; only a first render
     // needs the placeholder.
-    if (renderedContent_.isNull()) {
+    if (renderedContent_.isNull() && !fallbackDoc_) {
       contentRect_ = QRectF(0, 0, MIN_WIDTH, MIN_HEIGHT);
     } else if (renderedPointSize_ > 0) {
       const qreal k = pointSize / renderedPointSize_;
@@ -860,15 +916,11 @@ void LatexTextItem::renderContent() {
   }
 #endif
 
-  // Fallback to Unicode rendering
-  renderedContent_ = renderLatex(text_);
-  renderedPointSize_ = 0;
-  // contentRect_ represents the content area
-  contentRect_ =
-      QRectF(0, 0, renderedContent_.width(), renderedContent_.height());
+  layoutDocument();
 }
 
-QPixmap LatexTextItem::renderLatex(const QString &text) {
+void LatexTextItem::layoutDocument() {
+  const QString &text = text_;
   // Parse the text and convert LaTeX expressions
   QString htmlContent;
   auto it = LatexSource::mathPattern().globalMatch(text);
@@ -887,8 +939,9 @@ QPixmap LatexTextItem::renderLatex(const QString &text) {
     QString converted = latexToHtml(latex);
     // Wrap LaTeX content in styled span with letter-spacing for better visual
     // distinction
-    htmlContent += "<span style='color: " + textColor_.name() +
-                   "; letter-spacing: 0.5px;'>" + converted + "</span>";
+    // No colour here: it comes from the paint context, opacity included.
+    htmlContent +=
+        "<span style='letter-spacing: 0.5px;'>" + converted + "</span>";
     lastEnd = match.capturedEnd();
   }
 
@@ -903,326 +956,63 @@ QPixmap LatexTextItem::renderLatex(const QString &text) {
     htmlContent = plainTextToHtmlPreservingNewlines(text);
   }
 
-  // Render the HTML content using QTextDocument with improved settings
-  QTextDocument doc;
+  documentHasMath_ = hasLatex();
+  fallbackDoc_ = std::make_unique<QTextDocument>();
   QFont renderFont = font_;
   // Slightly increase font size for better readability of math symbols
-  if (hasLatex()) {
-    renderFont.setPointSize(renderFont.pointSize() + 1);
+  if (documentHasMath_ && renderFont.pointSizeF() > 0) {
+    renderFont.setPointSizeF(renderFont.pointSizeF() + 1);
   }
-  doc.setDefaultFont(renderFont);
-  doc.setHtml(htmlContent);
-  doc.setTextWidth(-1); // No word wrap
-
-  // Create the pixmap with extra padding for cleaner appearance
-  QSizeF size = doc.size();
-  int extraPadding = hasLatex() ? 6 : 2; // More padding for math content
-  int pixmapWidth =
-      qMax(static_cast<int>(std::ceil(size.width())) + extraPadding, MIN_WIDTH);
-  int pixmapHeight = qMax(
-      static_cast<int>(std::ceil(size.height())) + extraPadding, MIN_HEIGHT);
-  QPixmap pixmap(pixmapWidth, pixmapHeight);
-  pixmap.fill(Qt::transparent);
-
-  QPainter painter(&pixmap);
-  painter.setRenderHint(QPainter::Antialiasing, true);
-  painter.setRenderHint(QPainter::TextAntialiasing, true);
-  painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-
-  // Set text color with proper context
-  QAbstractTextDocumentLayout::PaintContext ctx;
-  ctx.palette.setColor(QPalette::Text, textColor_);
-
-  // Center the content slightly for better visual balance
-  if (hasLatex()) {
-    painter.translate(extraPadding / 2, extraPadding / 2);
+  fallbackDoc_->setDefaultFont(renderFont);
+  fallbackDoc_->setHtml(htmlContent);
+  fallbackDoc_->setTextWidth(-1); // No word wrap
+  QSizeF size = fallbackDoc_->size();
+  if (wrapWidth_ > 0 && size.width() > wrapWidth_) {
+    QTextOption option(Qt::AlignHCenter);
+    option.setWrapMode(QTextOption::WordWrap);
+    fallbackDoc_->setDefaultTextOption(option);
+    fallbackDoc_->setTextWidth(wrapWidth_);
+    // As narrow as the broken lines; a long word may make it wider.
+    fallbackDoc_->setTextWidth(std::ceil(fallbackDoc_->idealWidth()));
+    size = fallbackDoc_->size();
   }
-  doc.documentLayout()->draw(&painter, ctx);
+  const int extraPadding = documentHasMath_ ? 6 : 2;
+  renderedContent_ = QPixmap();
+  renderedPointSize_ = 0;
+  contentRect_ = QRectF(
+      0, 0,
+      // As wide as the writing: a short word must not claim MIN_WIDTH (that
+      // is for the empty placeholder), or it cannot be centred or outlined.
+      qMax(static_cast<int>(std::ceil(size.width())) + extraPadding,
+           MIN_HEIGHT),
+      qMax(static_cast<int>(std::ceil(size.height())) + extraPadding,
+           MIN_HEIGHT));
+}
 
-  return pixmap;
+void LatexTextItem::drawDocument(QPainter *painter) const {
+  painter->save();
+  if (documentHasMath_)
+    painter->translate(3, 3); // centred in the extra padding
+  QAbstractTextDocumentLayout::PaintContext context;
+  context.palette.setColor(QPalette::Text, textColor_);
+  fallbackDoc_->documentLayout()->draw(painter, context);
+  painter->restore();
 }
 
 QString LatexTextItem::latexToHtml(const QString &latex) {
-  // Escape HTML metacharacters first: the result is fed to a rich-text
-  // document, where e.g. "$a<b$" would otherwise start a <b> tag.
-  QString result = latex;
-  result.replace(QLatin1Char('&'), QLatin1String("&amp;"))
-      .replace(QLatin1Char('<'), QLatin1String("&lt;"))
-      .replace(QLatin1Char('>'), QLatin1String("&gt;"));
-
-  // Helper lambda to process regex matches in reverse order (O(n) instead of
-  // O(n²))
-  auto processMatches =
-      [](QString &str, const QRegularExpression &pattern,
-         std::function<QString(const QRegularExpressionMatch &)> transform) {
-        QList<QPair<qsizetype, QPair<qsizetype, QString>>> replacements;
-        QRegularExpressionMatchIterator it = pattern.globalMatch(str);
-        while (it.hasNext()) {
-          QRegularExpressionMatch match = it.next();
-          replacements.append({match.capturedStart(),
-                               {match.capturedLength(), transform(match)}});
-        }
-        // Apply in reverse order
-        for (int i = replacements.size() - 1; i >= 0; --i) {
-          qsizetype pos = replacements[i].first;
-          qsizetype len = replacements[i].second.first;
-          const QString &replacement = replacements[i].second.second;
-          str.replace(pos, len, replacement);
-        }
-      };
-
-  // Process \mathbb{X} for blackboard bold
-  static QRegularExpression mathbbPattern("\\\\mathbb\\{(\\w)\\}");
-  processMatches(result, mathbbPattern, [](const QRegularExpressionMatch &m) {
-    QChar ch = m.captured(1)[0];
-    return LatexSymbols::mathbb.value(ch, m.captured(1));
-  });
-
-  // Process \mathcal{X} for calligraphic
-  static QRegularExpression mathcalPattern("\\\\mathcal\\{(\\w)\\}");
-  processMatches(result, mathcalPattern, [](const QRegularExpressionMatch &m) {
-    QChar ch = m.captured(1)[0];
-    return LatexSymbols::mathcal.value(ch, m.captured(1));
-  });
-
-  // Process \mathfrak{X} for Fraktur
-  static QRegularExpression mathfrakPattern("\\\\mathfrak\\{(\\w)\\}");
-  processMatches(result, mathfrakPattern, [](const QRegularExpressionMatch &m) {
-    QChar ch = m.captured(1)[0];
-    return LatexSymbols::mathfrak.value(ch, m.captured(1));
-  });
-
-  // Process \text{...} for plain text in math mode
-  static QRegularExpression textPattern("\\\\text\\{([^}]*)\\}");
-  processMatches(result, textPattern, [](const QRegularExpressionMatch &m) {
-    return m.captured(1);
-  });
-
-  // Process \textbf{...} for bold text
-  static QRegularExpression textbfPattern("\\\\textbf\\{([^}]*)\\}");
-  processMatches(result, textbfPattern, [](const QRegularExpressionMatch &m) {
-    return "<b>" + m.captured(1) + "</b>";
-  });
-
-  // Process \textit{...} for italic text
-  static QRegularExpression textitPattern("\\\\textit\\{([^}]*)\\}");
-  processMatches(result, textitPattern, [](const QRegularExpressionMatch &m) {
-    return "<i>" + m.captured(1) + "</i>";
-  });
-
-  // Process \mathrm{...} for roman (upright) text in math
-  static QRegularExpression mathrmPattern("\\\\mathrm\\{([^}]*)\\}");
-  processMatches(result, mathrmPattern, [](const QRegularExpressionMatch &m) {
-    return m.captured(1);
-  });
-
-  // Process \mathbf{...} for bold math
-  static QRegularExpression mathbfPattern("\\\\mathbf\\{([^}]*)\\}");
-  processMatches(result, mathbfPattern, [](const QRegularExpressionMatch &m) {
-    return "<b>" + m.captured(1) + "</b>";
-  });
-
-  // Process \mathit{...} for italic math
-  static QRegularExpression mathitPattern("\\\\mathit\\{([^}]*)\\}");
-  processMatches(result, mathitPattern, [](const QRegularExpressionMatch &m) {
-    return "<i>" + m.captured(1) + "</i>";
-  });
-
-  // Process \textrm{...} for roman text
-  static QRegularExpression textrmPattern("\\\\textrm\\{([^}]*)\\}");
-  processMatches(result, textrmPattern, [](const QRegularExpressionMatch &m) {
-    return m.captured(1);
-  });
-
-  // Process \binom{n}{k} for binomial coefficients
-  static QRegularExpression binomPattern("\\\\binom\\{([^}]*)\\}\\{([^}]*)\\}");
-  processMatches(result, binomPattern, [](const QRegularExpressionMatch &m) {
-    return "(" + m.captured(1) + " choose " + m.captured(2) + ")";
-  });
-
-  // Process accent commands with braces: \hat{x}, \bar{x}, etc.
-  // Uses Unicode combining characters for proper rendering
-  static QRegularExpression hatPattern("\\\\hat\\{([^}]*)\\}");
-  processMatches(result, hatPattern, [](const QRegularExpressionMatch &m) {
-    return m.captured(1) + QString(QChar(0x0302)); // combining circumflex
-  });
-
-  static QRegularExpression barPattern("\\\\bar\\{([^}]*)\\}");
-  processMatches(result, barPattern, [](const QRegularExpressionMatch &m) {
-    return m.captured(1) + QString(QChar(0x0304)); // combining macron
-  });
-
-  static QRegularExpression vecPattern("\\\\vec\\{([^}]*)\\}");
-  processMatches(result, vecPattern, [](const QRegularExpressionMatch &m) {
-    return m.captured(1) +
-           QString(QChar(0x20D7)); // combining right arrow above
-  });
-
-  static QRegularExpression dotPattern("\\\\dot\\{([^}]*)\\}");
-  processMatches(result, dotPattern, [](const QRegularExpressionMatch &m) {
-    return m.captured(1) + QString(QChar(0x0307)); // combining dot above
-  });
-
-  static QRegularExpression ddotPattern("\\\\ddot\\{([^}]*)\\}");
-  processMatches(result, ddotPattern, [](const QRegularExpressionMatch &m) {
-    return m.captured(1) + QString(QChar(0x0308)); // combining diaeresis
-  });
-
-  static QRegularExpression tildePattern("\\\\tilde\\{([^}]*)\\}");
-  processMatches(result, tildePattern, [](const QRegularExpressionMatch &m) {
-    return m.captured(1) + QString(QChar(0x0303)); // combining tilde
-  });
-
-  // Process \overline{...} using combining overline
-  static QRegularExpression overlinePattern("\\\\overline\\{([^}]*)\\}");
-  processMatches(result, overlinePattern, [](const QRegularExpressionMatch &m) {
-    QString content = m.captured(1);
-    QString result;
-    for (QChar ch : content) {
-      result += ch;
-      result += QChar(0x0305); // combining overline per character
-    }
-    return result;
-  });
-
-  // Process \underline{...} using combining underline
-  static QRegularExpression underlinePattern("\\\\underline\\{([^}]*)\\}");
-  processMatches(
-      result, underlinePattern, [](const QRegularExpressionMatch &m) {
-        QString content = m.captured(1);
-        QString result;
-        for (QChar ch : content) {
-          result += ch;
-          result += QChar(0x0332); // combining low line per character
-        }
-        return result;
-      });
-
-  // Process fractions: \frac{a}{b} - using proper fraction slash with
-  // numerator/denominator
-  static QRegularExpression fracPattern("\\\\frac\\{([^}]*)\\}\\{([^}]*)\\}");
-  processMatches(result, fracPattern, [](const QRegularExpressionMatch &m) {
-    QString num = m.captured(1);
-    QString den = m.captured(2);
-    // Convert numerator to superscripts
-    QString superNum;
-    for (QChar ch : num) {
-      superNum += LatexSymbols::superscripts.value(ch, QString(ch));
-    }
-    // Convert denominator to subscripts
-    QString subDen;
-    for (QChar ch : den) {
-      subDen += LatexSymbols::subscripts.value(ch, QString(ch));
-    }
-    // Use fraction slash (⁄) for proper appearance
-    return superNum + QString("⁄") + subDen;
-  });
-
-  // Process superscripts: ^{...}
-  static QRegularExpression supBracePattern("\\^\\{([^}]*)\\}");
-  processMatches(result, supBracePattern, [](const QRegularExpressionMatch &m) {
-    QString content = m.captured(1);
-    QString superscript;
-    for (QChar ch : content) {
-      superscript += LatexSymbols::superscripts.value(ch, QString(ch));
-    }
-    return superscript;
-  });
-
-  // Process simple superscripts: ^x
-  static QRegularExpression supPattern("\\^(\\w)");
-  processMatches(result, supPattern, [](const QRegularExpressionMatch &m) {
-    QString ch = m.captured(1);
-    if (ch.length() == 1 && LatexSymbols::superscripts.contains(ch[0])) {
-      return LatexSymbols::superscripts[ch[0]];
-    }
-    return ch;
-  });
-
-  // Process subscripts: _{...}
-  static QRegularExpression subBracePattern("_\\{([^}]*)\\}");
-  processMatches(result, subBracePattern, [](const QRegularExpressionMatch &m) {
-    QString content = m.captured(1);
-    QString subscript;
-    for (QChar ch : content) {
-      subscript += LatexSymbols::subscripts.value(ch, QString(ch));
-    }
-    return subscript;
-  });
-
-  // Process simple subscripts: _x
-  static QRegularExpression subPattern("_(\\w)");
-  processMatches(result, subPattern, [](const QRegularExpressionMatch &m) {
-    QString ch = m.captured(1);
-    if (ch.length() == 1 && LatexSymbols::subscripts.contains(ch[0])) {
-      return LatexSymbols::subscripts[ch[0]];
-    }
-    return ch;
-  });
-
-  // Process square root: \sqrt{...} - use proper overline styling hint
-  static QRegularExpression sqrtPattern("\\\\sqrt\\{([^}]*)\\}");
-  result.replace(sqrtPattern, "√\\1");
-
-  // Process n-th root: \sqrt[n]{...}
-  static QRegularExpression nthRootPattern("\\\\sqrt\\[(\\d+)\\]\\{([^}]*)\\}");
-  processMatches(result, nthRootPattern, [](const QRegularExpressionMatch &m) {
-    QString n = m.captured(1);
-    QString content = m.captured(2);
-    QString superN;
-    for (QChar ch : n) {
-      superN += LatexSymbols::superscripts.value(ch, QString(ch));
-    }
-    return superN + "√" + content;
-  });
-
-  // Process simple \sqrt followed by a single character
-  static QRegularExpression sqrtSimplePattern("\\\\sqrt(\\w)");
-  result.replace(sqrtSimplePattern, "√\\1");
-
-  // Replace LaTeX commands with Unicode symbols (already O(n) using reverse
-  // processing)
-  static QRegularExpression cmdPattern("\\\\(\\w+)");
-  processMatches(result, cmdPattern, [this](const QRegularExpressionMatch &m) {
-    return latexCommandToUnicode(m.captured(1));
-  });
-
-  // Convert single-letter Latin variables to mathematical italic
-  // This gives a more professional mathematical appearance
-  // Simple pattern: match isolated Latin letters not preceded by backslash
-  static QRegularExpression varPattern("(?<!\\\\)\\b([a-zA-Z])\\b");
-  processMatches(result, varPattern, [](const QRegularExpressionMatch &m) {
-    QChar ch = m.captured(1)[0];
-    return LatexSymbols::mathItalic.value(ch, m.captured(1));
-  });
-
-  // Add thin spaces around binary operators for better readability
-  // Use Unicode thin space (U+2009) around common operators
-  static const QString thinSpace = QString(QChar(0x2009)); // Thin space
-  static const QStringList binaryOps = {
-      "=", "+", "−", "×", "÷", "±", "∓", "≤", "≥", "≠", "≈", "≡", "∼",
-      "⊂", "⊃", "⊆", "⊇", "∈", "∉", "→", "←", "↔", "⇒", "⇐", "⇔"};
-  for (const QString &op : binaryOps) {
-    result.replace(op, thinSpace + op + thinSpace);
-  }
-
-  // Clean up any double thin spaces
-  result.replace(thinSpace + thinSpace, thinSpace);
-
-  return result;
-}
-
-QString LatexTextItem::latexCommandToUnicode(const QString &cmd) {
-  // Check Greek letters
-  if (LatexSymbols::greekLetters.contains(cmd)) {
-    return LatexSymbols::greekLetters[cmd];
-  }
-
-  // Check math symbols
-  if (LatexSymbols::mathSymbols.contains(cmd)) {
-    return LatexSymbols::mathSymbols[cmd];
-  }
-
-  // Return the original command with backslash if not found
-  return "\\" + cmd;
+  static const LatexSource::MathSymbols symbols = {
+      [](const QString &name) {
+        if (LatexSymbols::greekLetters.contains(name))
+          return LatexSymbols::greekLetters.value(name);
+        return LatexSymbols::mathSymbols.value(name); // null if unknown
+      },
+      [](const QString &alphabet, QChar ch) {
+        if (alphabet == QLatin1String("mathbb"))
+          return LatexSymbols::mathbb.value(ch);
+        if (alphabet == QLatin1String("mathcal"))
+          return LatexSymbols::mathcal.value(ch);
+        return LatexSymbols::mathfrak.value(ch);
+      },
+      [](QChar ch) { return LatexSymbols::mathItalic.value(ch, QString(ch)); }};
+  return LatexSource::mathToHtml(latex, symbols);
 }

@@ -185,6 +185,8 @@ QList<DocumentExporter::ExportLayer> DocumentExporter::exportLayers() const {
 }
 
 QRectF DocumentExporter::contentRect(qreal margin) const {
+  if (!useItems_ && !pageRect_.isEmpty())
+    return pageRect_;
   QRectF bounds;
   for (const ExportLayer &layer : exportLayers())
     for (QGraphicsItem *item : layer.items) {

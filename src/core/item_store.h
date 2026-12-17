@@ -88,6 +88,10 @@ public:
    */
   ItemId idForItem(QGraphicsItem *item) const;
 
+  /// The snapshot of a deleted item that restoreItem() would bring back, or
+  /// nullptr.
+  QGraphicsItem *parkedItem(const ItemId &id) const;
+
   /**
    * @brief Schedule an item for deferred deletion
    * @param id The ItemId of the item to delete

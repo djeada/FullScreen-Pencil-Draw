@@ -9,6 +9,7 @@
 
 #include <QListWidget>
 #include <QPushButton>
+#include <QSet>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -79,6 +80,11 @@ private:
   // (or toggling dark mode) never freezes the UI.
   QTimer *thumbnailTimer_ = nullptr;
   int nextThumbnail_ = 0;
+  // Pages whose annotations changed, redrawn once the changes pause.
+  QTimer *changedTimer_ = nullptr;
+  QTimer *settledTimer_ = nullptr; ///< again, for text that renders late
+  QSet<int> changedPages_;
+  QSet<int> recentPages_;
 
   static constexpr int THUMBNAIL_WIDTH = 120;
   static constexpr int THUMBNAIL_HEIGHT = 160;
@@ -88,6 +94,8 @@ private:
   void generateThumbnails();
   QPixmap renderThumbnail(int pageIndex);
   void renderNextThumbnail();
+  void markChanged(int pageIndex);
+  void renderPages(const QSet<int> &pages);
 };
 
 #endif // HAVE_QT_PDF

@@ -11,7 +11,7 @@ RectangleTool::~RectangleTool() = default;
 
 QGraphicsItem *RectangleTool::createShape(const QPointF &startPos) {
   auto *rect = new QGraphicsRectItem(QRectF(startPos, startPos));
-  rect->setPen(renderer_->currentPen());
+  rect->setPen(shapePen());
   if (renderer_->isFilledShapes()) {
     rect->setBrush(renderer_->currentBrush());
   }

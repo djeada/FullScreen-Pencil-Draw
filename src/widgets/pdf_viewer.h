@@ -30,8 +30,11 @@
 #include "../core/undo_redo_manager.h"
 #include "../tools/tool_manager.h"
 #include <QPdfSearchModel>
+#include <functional>
 
 class PdfSearchBar;
+class QTimer;
+class TransformHandleItem;
 
 /**
  * @brief Graphics item for displaying a PDF page as background.
@@ -113,6 +116,12 @@ public:
   /// Finish open text/diagram editors and in-progress path gestures, so
   /// they are recorded (and count as unsaved) before closing or exporting.
   void commitPendingEdits();
+
+  /// A mouse drag is drawing, erasing, moving or capturing. History must not
+  /// be replayed underneath it.
+  bool hasDragInProgress() const;
+  /// Abandon that drag, leaving the page as it was before the press.
+  bool cancelDrag();
 
   /**
    * @brief Check if a PDF is loaded
@@ -217,6 +226,18 @@ public:
    * @return Pen width
    */
   int penWidth() const { return currentPen_.width(); }
+
+  // The remaining style settings of the tool panel. Like colour and width
+  // they also apply to selected annotations.
+  /// Point size of typed text on the page; 0 follows the brush size.
+  void setTextSize(int pointSize);
+  /// Colour inside shapes; invalid means the line colour.
+  void setShapeFillColor(const QColor &color);
+  /// Solid, dashed or dotted outlines for shapes, lines and arrows.
+  void setStrokeStyle(Qt::PenStyle style);
+  /// Pattern or gradient used by the fill tool.
+  void setFillBrush(const QBrush &brush);
+  QBrush currentBrush() const override;
 
   /**
    * @brief Set filled shapes mode
@@ -397,6 +418,8 @@ public:
   void deleteSelectedItems();
   /// Select every annotation on the current page.
   void selectAll();
+  /// Put resize / rotate handles on the selection (or take them away).
+  void updateTransformHandles();
 
   /**
    * @brief Check if undo is available
@@ -417,6 +440,12 @@ public:
    * @return true if export succeeded
    */
   bool exportAnnotatedPdf(const QString &filePath);
+  /// Whether any page has text that a PDF reader could select.
+  bool hasSelectableText() const;
+  /// A page with its annotations, as the thumbnails show it.
+  QImage renderAnnotatedPage(int pageIndex, int dpi);
+  /// Where the search matches of the current page are (scene coordinates).
+  QList<QRectF> searchHighlights() const { return currentPageHighlights_; }
 
   // SceneRenderer interface implementation
   /**
@@ -563,6 +592,9 @@ signals:
    */
   void documentModified();
 
+  /// The annotations of a page changed (also by undo and redo).
+  void annotationsChanged(int pageIndex);
+
   /**
    * @brief Emitted when a PDF file is dropped on the viewer
    * @param filePath Path to the dropped PDF file
@@ -587,6 +619,9 @@ protected:
   void mouseReleaseEvent(QMouseEvent *event) override;
   void mouseDoubleClickEvent(QMouseEvent *event) override;
   void keyPressEvent(QKeyEvent *event) override;
+  void keyReleaseEvent(QKeyEvent *event) override;
+  void focusOutEvent(QFocusEvent *event) override;
+  void contextMenuEvent(QContextMenuEvent *event) override;
   void wheelEvent(QWheelEvent *event) override;
   void drawBackground(QPainter *painter, const QRectF &rect) override;
   void drawForeground(QPainter *painter, const QRectF &rect) override;
@@ -600,8 +635,68 @@ protected:
 private:
   /// The editing text/diagram item under @p viewPos, if any.
   QGraphicsItem *openEditorAt(const QPoint &viewPos) const;
-  bool editorGesture_ = false; ///< mouse gesture inside an inline editor
-  int wheelZoomAccum_ = 0;     ///< Ctrl+wheel delta not yet zoomed
+  /// The annotation of the current page under @p viewPos, if any.
+  QGraphicsItem *annotationAt(const QPoint &viewPos) const;
+  /// @p viewPos, or the closest point within a few pixels that is on an
+  /// annotation: thin strokes are only a pixel or two wide on screen.
+  QPoint snapToAnnotation(const QPoint &viewPos) const;
+  bool isTyping() const;
+  void finishInlineEditors();
+  void removeScreenshotBand();
+  void updateCursor();
+  void restoreViewportCursor();
+  QPointF constrainedPoint(const QPointF &point,
+                           Qt::KeyboardModifiers modifiers) const;
+  bool nudgeSelection(const QKeyEvent *event);
+  void recordTextEdit(const ItemId &id);
+  /// Undoably change the look of the selected annotations. Quick repeats of
+  /// the same non-empty @p kind (slider drags) form one undo step.
+  struct Style;
+  void restyleSelection(const QString &kind,
+                        const std::function<void(Style &)> &change);
+  void searchSomePages();
+  /// The current drawing tool may place points on the page only.
+  bool drawsOnPage() const;
+  QPointF onPage(const QPointF &point) const;
+  /// Move the selection back if (part of) it was dragged off the page:
+  /// whatever lies outside is not exported.
+  void keepSelectionOnPage();
+  QList<QGraphicsItem *> selectedAnnotations() const;
+  bool selectionWasDragged() const;
+  bool selectionToolActive() const;
+  void removeTransformHandles();
+  void beginResize();
+  void finishResize();
+  /// Paint a page's annotations; the painter maps scene coordinates.
+  void paintAnnotations(QPainter *painter, int pageIndex, bool onPaper);
+  /// Scene rectangle of a text rectangle as the search model reports it.
+  QRectF textRectInScene(int pageIndex, const QRectF &rect);
+  int textRotation(int pageIndex);
+  void applyFit();
+
+  bool leftButtonDown_ = false;
+  bool ignoreUntilRelease_ = false; ///< rest of a cancelled drag
+  QPointF dragStartScene_;
+  QPoint selectOffset_; ///< near-miss correction of a selection drag
+  Qt::MouseButton viewPanButton_ = Qt::NoButton; ///< button panning the view
+  QPoint lastPanPoint_;
+  bool spaceHeld_ = false;
+  int wheelPageAccum_ = 0; ///< wheel delta past a page edge
+  struct Nudge;
+  std::shared_ptr<Nudge> nudge_;
+  struct Restyle;
+  std::shared_ptr<Restyle> restyle_;
+  /// Keeps the page fitted while the view or the page size changes.
+  enum class Fit { None, Width, Page };
+  Fit fit_ = Fit::None;
+  TransformHandleItem *handles_ = nullptr;
+  struct ShapeState;
+  QList<ShapeState> resizeStart_;
+  QColor shapeFill_;
+  QBrush fillBrush_{Qt::white};
+  QHash<int, int> textRotation_; ///< per page, see textRotation()
+  bool editorGesture_ = false;   ///< mouse gesture inside an inline editor
+  int wheelZoomAccum_ = 0;       ///< Ctrl+wheel delta not yet zoomed
   // Document and overlay management
   std::unique_ptr<PdfDocument> document_;
   QString sourcePath_; ///< canonical path of the open PDF (empty if none)
@@ -642,6 +737,7 @@ private:
   static constexpr double MAX_ZOOM = 10.0;
   static constexpr double MIN_ZOOM = 0.1;
   static constexpr int DEFAULT_DPI = 150;
+  static constexpr int EXPORT_DPI = 200;
   static constexpr int MAX_RENDER_DPI = 1200;
 
   // Private methods
@@ -664,6 +760,8 @@ private:
   PdfSearchBar *searchBar_;
   int currentMatchIndex_;
   int totalMatchCount_;
+  QTimer *searchTimer_ = nullptr;
+  int searchNextPage_ = 0;           // next page to search
   int searchStartPage_ = 0;          // page the current search started on
   bool searchUserNavigated_ = false; // user stepped through matches
   QList<QRectF> currentPageHighlights_;

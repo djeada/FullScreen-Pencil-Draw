@@ -3,7 +3,11 @@
  * @brief Tests for electronics diagram element classes.
  */
 #include "electronics_elements.h"
+#include <QBuffer>
 #include <QGraphicsScene>
+#include <QImage>
+#include <QPicture>
+#include <QStyleOptionGraphicsItem>
 #include <QTest>
 
 class TestElectronicsElements : public QObject {
@@ -138,6 +142,43 @@ private slots:
     scene.addItem(diode);
 
     QCOMPARE(scene.items().size(), 3);
+  }
+
+  void selectionOutlineFollowsStyleOptionNotSelection() {
+    // Export paints selected items with State_Selected cleared; the dashed
+    // outline used to end up in the exported picture anyway.
+    QGraphicsScene scene;
+    auto *resistor = new ResistorElement();
+    scene.addItem(resistor);
+    auto render = [&](QStyle::State state) {
+      QImage image(100, 100, QImage::Format_ARGB32_Premultiplied);
+      image.fill(Qt::transparent);
+      QPainter painter(&image);
+      painter.translate(10, 10);
+      QStyleOptionGraphicsItem option;
+      option.state = state;
+      resistor->paint(&painter, &option, nullptr);
+      painter.end();
+      return image;
+    };
+    const QImage plain = render(QStyle::State_None);
+    resistor->setSelected(true);
+    QCOMPARE(render(QStyle::State_None), plain);
+    QVERIFY(render(QStyle::State_Selected) != plain);
+  }
+
+  void vectorTargetsGetShapesNotBitmaps() {
+    ResistorElement resistor;
+    QPicture picture;
+    {
+      QPainter painter(&picture);
+      QStyleOptionGraphicsItem option;
+      resistor.paint(&painter, &option, nullptr);
+    }
+    // A cached pixmap would put tens of kilobytes of image data here.
+    QVERIFY(picture.size() > 0);
+    QVERIFY2(picture.size() < 4000,
+             qPrintable(QString::number(picture.size())));
   }
 
   void totalElementCount() {

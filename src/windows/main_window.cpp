@@ -3,6 +3,7 @@
 #include "../core/app_constants.h"
 #include "../core/auto_save_manager.h"
 #include "../core/file_dialogs.h"
+#include "../core/item_store.h"
 #include "../core/layer.h"
 #include "../core/recent_files_manager.h"
 #include "../core/theme_manager.h"
@@ -14,9 +15,12 @@
 #include "../widgets/layer_panel.h"
 #include "../widgets/side_tab_bar.h"
 #include "../widgets/tool_panel.h"
+#include <QAbstractItemView>
 #include <QApplication>
+#include <QCheckBox>
 #include <QCloseEvent>
 #include <QColorDialog>
+#include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -35,6 +39,7 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QShortcut>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStatusBar>
@@ -42,6 +47,7 @@
 #include <QToolBar>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <algorithm>
 
 #ifdef HAVE_QT_PDF
 #include "../widgets/page_thumbnail_panel.h"
@@ -119,6 +125,7 @@ MainWindow::MainWindow(QWidget *parent)
   setupSideTabBars();
   setupAutoSave();
   setupConnections();
+  qApp->installEventFilter(this);
 
 #ifdef HAVE_QT_PDF
   setupPdfToolBar();
@@ -131,9 +138,11 @@ MainWindow::MainWindow(QWidget *parent)
   }
 #endif
 
+  restoreWindowLayout();
+
   _toolPanel->updateBrushSizeDisplay(_canvas->getCurrentBrushSize());
   _toolPanel->updateColorDisplay(_canvas->getCurrentColor());
-  _toolPanel->updateZoomDisplay(_canvas->getCurrentZoom());
+  onZoomChanged(_canvas->getCurrentZoom());
   _toolPanel->updateOpacityDisplay(_canvas->getCurrentOpacity());
   connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this,
           [this]() { applyTheme(); });
@@ -196,14 +205,25 @@ void MainWindow::setDocumentDirty(bool dirty) {
 
 void MainWindow::updateWindowTitle() {
   const QString path = _canvas ? _canvas->currentFilePath() : QString();
-  const QString name =
-      path.isEmpty() ? tr("Untitled") : QFileInfo(path).fileName();
+  // A document opened from a picture has no file of its own yet, but it does
+  // have a name.
+  const QString suggested = _canvas ? _canvas->suggestedSavePath() : QString();
+  QString name = tr("Untitled");
+  if (!path.isEmpty())
+    name = QFileInfo(path).fileName();
+  else if (!suggested.isEmpty())
+    name = QFileInfo(suggested).completeBaseName();
   const QString mode = _pdfModeTitle ? tr("FullScreen Pencil Draw - PDF "
                                           "Annotation Mode")
                                      : tr("FullScreen Pencil Draw");
   // "[*]" is replaced by Qt with the platform's modified marker.
   setWindowTitle(QStringLiteral("%1[*] \u2014 %2").arg(name, mode));
   setWindowModified(_documentDirty);
+  if (_documentStatusLabel) {
+    _documentStatusLabel->setText(_documentDirty ? name + tr(" \u2022 unsaved")
+                                                 : name);
+    _documentStatusLabel->setToolTip(QDir::toNativeSeparators(path));
+  }
 }
 
 bool MainWindow::maybeSaveChanges() {
@@ -257,6 +277,9 @@ bool MainWindow::maybeDiscardPdfAnnotations() {
 }
 
 MainWindow::~MainWindow() {
+  // Focus and key events still arrive while the child widgets are destroyed.
+  disconnect(qApp, nullptr, this, nullptr);
+  qApp->removeEventFilter(this);
   if (_layerPanel) {
     _layerPanel->setItemStore(nullptr);
     _layerPanel->setCanvas(nullptr);
@@ -284,6 +307,27 @@ void MainWindow::setupStatusBar() {
   _measurementLabel = new QLabel("", this);
   statusBar()->addWidget(_statusLabel);
   statusBar()->addPermanentWidget(_measurementLabel);
+
+  // Always on screen, unlike the bottom of the scrolling tool panel. The
+  // document name matters in full screen, where there is no title bar.
+  _documentStatusLabel = new QLabel(this);
+  _toolStatusLabel = new QLabel(_toolPanel->activeTool(), this);
+  _positionStatusLabel = new QLabel(this);
+  _zoomStatusLabel = new QLabel(this);
+  _positionStatusLabel->setMinimumWidth(110);
+  _zoomStatusLabel->setMinimumWidth(48);
+  _documentStatusLabel->setObjectName("documentStatus");
+  _toolStatusLabel->setObjectName("toolStatus");
+  _positionStatusLabel->setObjectName("positionStatus");
+  _zoomStatusLabel->setObjectName("zoomStatus");
+  for (QLabel *label : {_documentStatusLabel, _toolStatusLabel,
+                        _positionStatusLabel, _zoomStatusLabel}) {
+    label->setContentsMargins(8, 0, 8, 0);
+    statusBar()->addPermanentWidget(label);
+  }
+  connect(_toolPanel, &ToolPanel::activeToolChanged, _toolStatusLabel,
+          &QLabel::setText);
+  updateWindowTitle();
 }
 
 void MainWindow::applyTheme() {
@@ -600,6 +644,18 @@ bool MainWindow::pdfIsActive() const {
 #endif
 }
 
+void MainWindow::onSave() {
+#ifdef HAVE_QT_PDF
+  // While annotating, "save" means the annotations: saving the (possibly
+  // untouched) canvas instead would leave them unsaved.
+  if (pdfIsActive() && _pdfDirty) {
+    onExportAnnotatedPdf();
+    return;
+  }
+#endif
+  _canvas->saveDocument();
+}
+
 void MainWindow::onEditDelete() {
 #ifdef HAVE_QT_PDF
   if (pdfIsActive()) {
@@ -719,36 +775,54 @@ void MainWindow::markOwnerDirty(const void *owner) {
     setDocumentDirty(true);
 }
 
+bool MainWindow::dragInProgress() const {
+#ifdef HAVE_QT_PDF
+  if (_pdfViewer && _pdfViewer->hasDragInProgress())
+    return true;
+#endif
+  return _canvas && _canvas->hasDragInProgress();
+}
+
 void MainWindow::performUndo() {
   // Undoing underneath a drag would discard the item it replaces: the
   // release then records a new action and clears the redo stack.
-  if (!_undoRedoManager || (_canvas && _canvas->hasDragInProgress()))
+  if (!_undoRedoManager || dragInProgress())
     return;
   commitGesturesBeforeHistory();
   if (_undoRedoManager->canUndo()) {
     const void *owner = _undoRedoManager->undoOwner();
     _undoRedoManager->undo();
     markOwnerDirty(owner);
+  } else {
+    statusBar()->showMessage(tr("Nothing to undo"), 2000);
   }
   // Undone transforms move items without a selection change, so the handles
   // would otherwise keep showing the pre-undo bounds.
   if (_canvas)
     _canvas->updateTransformHandles();
+  // Edits to an object's pixels or size change no layer, so nothing else
+  // would update its row.
+  if (_layerPanel)
+    _layerPanel->refreshLayerList();
 }
 
 void MainWindow::performRedo() {
-  // Undoing underneath a drag would discard the item it replaces: the
-  // release then records a new action and clears the redo stack.
-  if (!_undoRedoManager || (_canvas && _canvas->hasDragInProgress()))
+  if (!_undoRedoManager || dragInProgress())
     return;
   commitGesturesBeforeHistory();
   if (_undoRedoManager->canRedo()) {
     const void *owner = _undoRedoManager->redoOwner();
     _undoRedoManager->redo();
     markOwnerDirty(owner);
+  } else {
+    statusBar()->showMessage(tr("Nothing to redo"), 2000);
   }
   if (_canvas)
     _canvas->updateTransformHandles();
+  // Edits to an object's pixels or size change no layer, so nothing else
+  // would update its row.
+  if (_layerPanel)
+    _layerPanel->refreshLayerList();
 }
 
 void MainWindow::setupConnections() {
@@ -851,12 +925,24 @@ void MainWindow::setupConnections() {
             [canvasOnly]() { canvasOnly(tr("Curved Arrow")); });
     connect(_toolPanel, &ToolPanel::wireSelected, this,
             [canvasOnly]() { canvasOnly(tr("Wire")); });
+    connect(_toolPanel, &ToolPanel::areaSelected, this,
+            [canvasOnly]() { canvasOnly(tr("Crop/Cut")); });
+    connect(_toolPanel, &ToolPanel::freeAreaSelected, this,
+            [canvasOnly]() { canvasOnly(tr("Freehand Cut")); });
     connect(_toolPanel, &ToolPanel::diamondSelected, this,
             [canvasOnly]() { canvasOnly(tr("Diamond")); });
 
     // Connect color selection to PDF viewer
     connect(_toolPanel, &ToolPanel::colorSelected, _pdfViewer,
             &PdfViewer::setPenColor);
+    connect(_toolPanel, &ToolPanel::textSizeSelected, _pdfViewer,
+            &PdfViewer::setTextSize);
+    connect(_toolPanel, &ToolPanel::fillColorSelected, _pdfViewer,
+            &PdfViewer::setShapeFillColor);
+    connect(_toolPanel, &ToolPanel::strokeStyleSelected, _pdfViewer,
+            &PdfViewer::setStrokeStyle);
+    connect(_toolPanel, &ToolPanel::fillBrushSelected, _pdfViewer,
+            &PdfViewer::setFillBrush);
     // Connect brush size and opacity changes to PDF viewer
     connect(_canvas, &Canvas::brushSizeChanged, _pdfViewer,
             &PdfViewer::setPenWidth);
@@ -867,6 +953,17 @@ void MainWindow::setupConnections() {
             &PdfViewer::setFilledShapes);
   }
 #endif
+
+  // Areas, images and text settings
+  connect(_toolPanel, &ToolPanel::areaSelected, _canvas, &Canvas::setAreaTool);
+  connect(_toolPanel, &ToolPanel::freeAreaSelected, _canvas,
+          &Canvas::setFreeAreaTool);
+  connect(_toolPanel, &ToolPanel::textSizeSelected, _canvas,
+          &Canvas::setTextSize);
+  connect(_toolPanel, &ToolPanel::fillColorSelected, _canvas,
+          &Canvas::setShapeFillColor);
+  connect(_canvas, &Canvas::selectionToolRequested, _toolPanel,
+          &ToolPanel::onActionSelection);
 
   // Shape tools
   connect(_toolPanel, &ToolPanel::rectangleSelected, _canvas,
@@ -971,11 +1068,29 @@ void MainWindow::setupConnections() {
           &MainWindow::onMeasurementUpdated);
 
   // File operations
-  connect(_toolPanel, &ToolPanel::saveAction, _canvas, &Canvas::saveDocument);
-  connect(_toolPanel, &ToolPanel::openAction, _canvas, &Canvas::openFile);
+  connect(_toolPanel, &ToolPanel::saveAction, this, &MainWindow::onSave);
+  connect(_toolPanel, &ToolPanel::openAction, this, &MainWindow::onOpenFile);
   connect(_toolPanel, &ToolPanel::newCanvasAction, this,
           &MainWindow::onNewCanvas);
   connect(_toolPanel, &ToolPanel::clearCanvas, _canvas, &Canvas::clearCanvas);
+
+#ifdef HAVE_QT_PDF
+  // The swatch follows the surface that is clicked (not merely hovered, so
+  // that it does not change on the way to the tool panel).
+  connect(qApp, &QApplication::focusChanged, this,
+          [this](QWidget *, QWidget *now) {
+            if (now && (now == _canvas || now == _pdfViewer)) {
+              _activeSurface = now == _pdfViewer ? ActiveSurface::Pdf
+                                                 : ActiveSurface::Canvas;
+              syncColorDisplay();
+            }
+          });
+  // A canvas tucked away beside a PDF comes back as soon as it gets content.
+  connect(_canvas, &Canvas::canvasModified, this, &MainWindow::revealCanvas,
+          Qt::QueuedConnection);
+  connect(_canvas, &Canvas::documentLoaded, this, &MainWindow::revealCanvas,
+          Qt::QueuedConnection);
+#endif
 
   // Recent files
   connect(&RecentFilesManager::instance(),
@@ -990,11 +1105,12 @@ void MainWindow::setupMenuBar() {
   QMenu *fileMenu = menuBar->addMenu("&File");
 
   createAction(fileMenu, "&New", QKeySequence::New, this, SLOT(onNewCanvas()));
-  createAction(fileMenu, "&Open...", QKeySequence::Open, _canvas,
-               SLOT(openFile()));
+  createAction(fileMenu, "&Open...", QKeySequence::Open, this,
+               SLOT(onOpenFile()));
   fileMenu->addAction("Open &Project...", _canvas, SLOT(openProject()));
-  fileMenu->addAction("Open Image (&Original Size)...", _canvas,
-                      SLOT(openSingleImage()));
+  createAction(fileMenu, "&Insert Image...",
+               QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_I), _canvas,
+               SLOT(insertImageFile()));
 
 #ifdef HAVE_QT_PDF
   createAction(fileMenu, "Open P&DF...",
@@ -1010,10 +1126,13 @@ void MainWindow::setupMenuBar() {
 
   // Save / Save As write the editable native project; exports write other
   // formats and never mark the document as saved.
-  createAction(fileMenu, "&Save", QKeySequence::Save, _canvas,
-               SLOT(saveDocument()));
-  createAction(fileMenu, "Save Project &As...", QKeySequence::SaveAs, _canvas,
-               SLOT(saveProject()));
+  createAction(fileMenu, "&Save", QKeySequence::Save, this, SLOT(onSave()));
+  QAction *saveAsAction =
+      createAction(fileMenu, "Save Project &As...", QKeySequence::SaveAs,
+                   _canvas, SLOT(saveProject()));
+  // Windows has no standard key for these two, but the help lists them.
+  if (saveAsAction->shortcut().isEmpty())
+    saveAsAction->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S));
   createAction(fileMenu, "&Export (Image, SVG, PDF)...",
                QKeySequence(Qt::CTRL | Qt::Key_E), _canvas, SLOT(saveToFile()));
   fileMenu->addAction("Export to &PDF...", _canvas, SLOT(exportToPDF()));
@@ -1031,7 +1150,10 @@ void MainWindow::setupMenuBar() {
 
   fileMenu->addSeparator();
 
-  createAction(fileMenu, "E&xit", QKeySequence::Quit, this, SLOT(close()));
+  QAction *exitAction =
+      createAction(fileMenu, "E&xit", QKeySequence::Quit, this, SLOT(close()));
+  if (exitAction->shortcut().isEmpty())
+    exitAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Q));
 
   // Edit menu
   QMenu *editMenu = menuBar->addMenu("&Edit");
@@ -1054,6 +1176,9 @@ void MainWindow::setupMenuBar() {
   createAction(editMenu, "&Copy", QKeySequence::Copy, this, SLOT(onEditCopy()));
   createAction(editMenu, "&Paste", QKeySequence::Paste, this,
                SLOT(onEditPaste()));
+  createAction(editMenu, "Copy as I&mage",
+               QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_C), _canvas,
+               SLOT(copyAsImage()));
   editMenu->addSeparator();
   createAction(editMenu, "Select &All", QKeySequence::SelectAll, this,
                SLOT(onEditSelectAll()));
@@ -1075,7 +1200,13 @@ void MainWindow::setupMenuBar() {
   createAction(viewMenu, "Zoom to &Fit", QKeySequence(Qt::SHIFT | Qt::Key_1),
                _canvas, SLOT(zoomToFit()));
   createAction(viewMenu, "&Reset Zoom", QKeySequence(Qt::Key_0), this,
-               SLOT(onZoomReset()));
+               SLOT(onZoomReset()))
+      ->setShortcuts(
+          {QKeySequence(Qt::Key_0), QKeySequence(Qt::CTRL | Qt::Key_0)});
+  _fullScreenAction =
+      createAction(viewMenu, "F&ull Screen", QKeySequence(Qt::Key_F11), this,
+                   SLOT(toggleFullScreen()));
+  _fullScreenAction->setCheckable(true);
   viewMenu->addSeparator();
 
   _gridAction = createAction(viewMenu, "Toggle &Grid", QKeySequence(Qt::Key_G),
@@ -1204,17 +1335,21 @@ void MainWindow::setupMenuBar() {
   createAction(editMenu, "Resize &Canvas...",
                QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_C), _canvas,
                SLOT(resizeCanvas()));
+  editMenu->addAction(tr("Rotate Canvas 90\u00b0 C&lockwise"), _canvas,
+                      SLOT(rotatePageClockwise()));
+  editMenu->addAction(tr("Rotate Canvas 90\u00b0 Counter-Clock&wise"), _canvas,
+                      SLOT(rotatePageCounterClockwise()));
+  editMenu->addAction(tr("Flip Canvas Hori&zontally"), _canvas,
+                      SLOT(flipPageHorizontally()));
+  editMenu->addAction(tr("Flip Canvas Verti&cally"), _canvas,
+                      SLOT(flipPageVertically()));
 
   // Layer menu: vector and raster layers live side by side.
   QMenu *layerMenu = menuBar->addMenu(tr("&Layer"));
   QAction *newVectorLayer =
       layerMenu->addAction(tr("New &Vector Layer"), this, [this]() {
-        if (LayerManager *layers = _canvas->layerManager()) {
-          layers->createLayer(tr("Layer %1").arg(layers->layerCount() + 1));
-          layers->setActiveLayer(layers->layerCount() - 1);
-          if (_layerPanel)
-            _layerPanel->refreshLayerList();
-        }
+        if (_layerPanel)
+          _layerPanel->onAddLayer();
       });
   newVectorLayer->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_N));
   layerMenu->addAction(tr("New &Raster (Pixel) Layer"), this, [this]() {
@@ -1355,13 +1490,19 @@ void MainWindow::setupMenuBar() {
             "selection</td></tr>"
             "<tr><td>Arrows / Shift+Arrows</td><td>Move selection by 1 / "
             "5</td></tr>"
-            "<tr><td>Double-click</td><td>Type text on empty canvas "
-            "(Select tool)</td></tr>"
+            "<tr><td>Double-click</td><td>With Select: type on empty "
+            "canvas,<br>label a shape, rename a symbol</td></tr>"
+            "<tr><td>X / Shift+X</td><td>Select an area (box / freehand)<br>"
+            "to cut out, copy, crop, pixelate or blur</td></tr>"
+            "<tr><td>Enter / Esc</td><td>Crop to the area / drop it</td></tr>"
             "</table></td><td width='24'></td><td><table cellspacing='4'>"
             "<tr><td colspan='2'><b>View</b></td></tr>"
             "<tr><td>G / Shift+G</td><td>Grid / Snap to grid</td></tr>"
             "<tr><td>B</td><td>Filled shapes</td></tr>"
             "<tr><td>Ctrl+Scroll, + / - / 0</td><td>Zoom</td></tr>"
+            "<tr><td>F11</td><td>Full screen on / off</td></tr>"
+            "<tr><td>F5 / F6 / F7</td><td>Tools / Layers / Element "
+            "panels</td></tr>"
             "<tr><td>Shift+1</td><td>Zoom to fit</td></tr>"
             "<tr><td>Middle-drag, Space+drag</td><td>Pan</td></tr>"
             "<tr><td colspan='2'><b>Edit and file</b></td></tr>"
@@ -1374,7 +1515,11 @@ void MainWindow::setupMenuBar() {
             "<tr><td>Ctrl+] / Ctrl+[</td><td>Bring forward / Send backward "
             "(add Shift: to front / back)</td></tr>"
             "<tr><td>Ctrl+L / Ctrl+Shift+L</td><td>Lock / Unlock all</td></tr>"
+            "<tr><td>Ctrl+N / Ctrl+O / Ctrl+Q</td><td>New / Open / "
+            "Exit</td></tr>"
             "<tr><td>Ctrl+S / Ctrl+Shift+S</td><td>Save / Save As</td></tr>"
+            "<tr><td>Ctrl+Shift+I</td><td>Insert a picture</td></tr>"
+            "<tr><td>Ctrl+Shift+C</td><td>Copy as a picture</td></tr>"
             "<tr><td>Ctrl+E</td><td>Export</td></tr>"
             "<tr><td>Ctrl+Shift+N</td><td>New layer</td></tr>"
             "</table></td></tr></table>"));
@@ -1438,12 +1583,39 @@ void MainWindow::updateRecentFilesMenu() {
 
 void MainWindow::onRecentFilesChanged() { updateRecentFilesMenu(); }
 
+void MainWindow::onOpenFile() {
+  QStringList images = {"*.png", "*.jpg",  "*.jpeg", "*.bmp",
+                        "*.gif", "*.webp", "*.tiff", "*.tif"};
+#ifdef HAVE_QT_SVG
+  images << "*.svg";
+#endif
+  QStringList everything = images;
+  everything << "*.fspd";
+  QStringList filters;
+#ifdef HAVE_QT_PDF
+  everything << "*.pdf";
+#endif
+  filters << tr("All Supported (%1)").arg(everything.join(' '))
+          << tr("Images (%1)").arg(images.join(' '))
+          << tr("Project Files (*.fspd)");
+#ifdef HAVE_QT_PDF
+  filters << tr("PDF Files (*.pdf)");
+#endif
+  filters << tr("All (*)");
+  openPath(FileDialogs::getOpen(this, tr("Open File"), QString(),
+                                filters.join(QStringLiteral(";;"))));
+}
+
 void MainWindow::openRecentFile() {
   QAction *action = qobject_cast<QAction *>(sender());
-  if (action) {
-    QString filePath = action->data().toString();
+  if (!action)
+    return;
+  const QString filePath = action->data().toString();
+  // A missing file goes to the canvas, which says so and drops the entry.
+  if (QFileInfo::exists(filePath))
+    openPath(filePath);
+  else
     _canvas->openRecentFile(filePath);
-  }
 }
 
 void MainWindow::onToggleTheme() { ThemeManager::instance().toggleTheme(); }
@@ -1453,6 +1625,7 @@ void MainWindow::setupLayerPanel() {
     _layerPanel = new LayerPanel(_canvas->layerManager(), this);
     _layerPanel->setCanvas(_canvas);
     _layerPanel->setItemStore(_canvas->itemStore());
+    _layerPanel->setObjectName("LayerPanel");
     addDockWidget(Qt::RightDockWidgetArea, _layerPanel);
     installDockTitleBar(_layerPanel);
 
@@ -1485,6 +1658,19 @@ void MainWindow::setupSideTabBars() {
   _leftSideTabBar = new SideTabBar("Left Panel Tabs", this);
   addToolBar(Qt::LeftToolBarArea, _leftSideTabBar);
 
+  // A panel collapsed last time (the \u2039 button) is restored hidden; mark it
+  // again so it still gets the tab that brings it back.
+  const QStringList collapsed =
+      QSettings(AppConstants::OrganizationName, AppConstants::ApplicationName)
+          .value("window/collapsedPanels")
+          .toStringList();
+  const QList<QDockWidget *> panels = {_toolPanel, _elementBankPanel,
+                                       _layerPanel};
+  for (QDockWidget *dock : panels) {
+    if (dock && collapsed.contains(dock->objectName()))
+      dock->setProperty("restoreViaSideTab", true);
+  }
+
   _leftSideTabBar->trackDockWidget(_toolPanel);
   _leftSideTabBar->trackDockWidget(_elementBankPanel);
   if (_layerPanel) {
@@ -1500,6 +1686,8 @@ void MainWindow::onColorChanged(const QColor &color) {
 }
 void MainWindow::onZoomChanged(double zoom) {
   _toolPanel->updateZoomDisplay(zoom);
+  if (_zoomStatusLabel)
+    _zoomStatusLabel->setText(QString("%1%").arg(qRound(zoom)));
 }
 void MainWindow::onOpacityChanged(int opacity) {
   _toolPanel->updateOpacityDisplay(opacity);
@@ -1510,7 +1698,9 @@ void MainWindow::onFilledShapesChanged(bool filled) {
     _filledAction->setChecked(filled);
 }
 void MainWindow::onCursorPositionChanged(const QPointF &pos) {
-  _toolPanel->updatePositionDisplay(pos);
+  if (_positionStatusLabel)
+    _positionStatusLabel->setText(
+        QString("X: %1  Y: %2").arg(qRound(pos.x())).arg(qRound(pos.y())));
 }
 
 void MainWindow::onSnapToGridChanged(bool enabled) {
@@ -1709,6 +1899,12 @@ void MainWindow::onNewCanvas() {
   if (_layerPanel) {
     _layerPanel->refreshLayerList();
   }
+#ifdef HAVE_QT_PDF
+  // A canvas that was asked for is shown, even while it is still empty.
+  if (_pdfPanel && _pdfPanel->isVisible() &&
+      _centralSplitter->sizes().value(_centralSplitter->indexOf(_canvas)) == 0)
+    setCanvasShare(0.35);
+#endif
 }
 
 void MainWindow::closeEvent(QCloseEvent *event) {
@@ -1717,6 +1913,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
     event->ignore();
     return;
   }
+  saveWindowLayout();
   // Clean exit: the user saved or chose to discard, nothing to recover.
   if (_autoSaveManager)
     _autoSaveManager->clearAutoSave();
@@ -1726,6 +1923,8 @@ void MainWindow::closeEvent(QCloseEvent *event) {
 
 void MainWindow::showEvent(QShowEvent *event) {
   QMainWindow::showEvent(event);
+  if (_fullScreenAction)
+    _fullScreenAction->setChecked(isFullScreen());
   if (_docksSized)
     return;
   _docksSized = true;
@@ -1737,8 +1936,83 @@ void MainWindow::showEvent(QShowEvent *event) {
   QTimer::singleShot(0, this, [this]() {
     if (_elementBankPanel && _layerPanel && _elementBankPanel->isVisible() &&
         _layerPanel->isVisible())
-      resizeDocks({_elementBankPanel, _layerPanel}, {340, 560}, Qt::Vertical);
+      resizeDocks({_elementBankPanel, _layerPanel}, {450, 450}, Qt::Vertical);
   });
+}
+
+void MainWindow::saveWindowLayout() {
+  QSettings settings(AppConstants::OrganizationName,
+                     AppConstants::ApplicationName);
+  settings.setValue("window/fullScreen", isFullScreen());
+  settings.setValue("window/state", saveState());
+  QStringList collapsed;
+  const QList<QDockWidget *> panels = {_toolPanel, _elementBankPanel,
+                                       _layerPanel};
+  for (const QDockWidget *dock : panels) {
+    if (dock && dock->isHidden() &&
+        dock->property("restoreViaSideTab").toBool())
+      collapsed << dock->objectName();
+  }
+  settings.setValue("window/collapsedPanels", collapsed);
+}
+
+void MainWindow::restoreWindowLayout() {
+  QSettings settings(AppConstants::OrganizationName,
+                     AppConstants::ApplicationName);
+  // A saved layout wins over the default dock sizes applied on first show.
+  _docksSized = restoreState(settings.value("window/state").toByteArray());
+#ifdef HAVE_QT_PDF
+  // No PDF is open yet, whatever was on screen when the layout was saved.
+  if (_pdfToolBar)
+    _pdfToolBar->hide();
+#endif
+}
+
+void MainWindow::showAtStartup() {
+  QSettings settings(AppConstants::OrganizationName,
+                     AppConstants::ApplicationName);
+  if (settings.value("window/fullScreen", true).toBool())
+    showFullScreen();
+  else
+    showMaximized();
+}
+
+void MainWindow::toggleFullScreen() {
+  if (isFullScreen())
+    showMaximized();
+  else
+    showFullScreen();
+  if (_fullScreenAction)
+    _fullScreenAction->setChecked(isFullScreen());
+}
+
+bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
+  // A list or drop-down keeps the keyboard after a click and would use the
+  // tool keys for its type-ahead search (H even switched the active layer).
+  if (event->type() == QEvent::KeyPress && watched->isWidgetType()) {
+    auto *widget = static_cast<QWidget *>(watched);
+    const auto *combo = qobject_cast<QComboBox *>(widget);
+    const auto *key = static_cast<QKeyEvent *>(event);
+    const QString text = key->text();
+    const bool typeAhead = (combo && !combo->isEditable()) ||
+                           qobject_cast<QAbstractItemView *>(widget);
+    const bool toolKey =
+        !(key->modifiers() &
+          (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) &&
+        text.size() == 1 && text.at(0).isPrint() && !text.at(0).isSpace();
+    if (typeAhead && toolKey) {
+      // Only this window and its docks: dialogs and popups keep their keys.
+      for (QWidget *w = widget; w; w = w->parentWidget()) {
+        if (w == this) {
+          keyPressEvent(static_cast<QKeyEvent *>(event));
+          return true;
+        }
+        if (w->isWindow() && !qobject_cast<QDockWidget *>(w))
+          break;
+      }
+    }
+  }
+  return QMainWindow::eventFilter(watched, event);
 }
 
 void MainWindow::keyPressEvent(QKeyEvent *event) {
@@ -1758,9 +2032,9 @@ void MainWindow::keyPressEvent(QKeyEvent *event) {
   } else if (event->matches(QKeySequence::SaveAs)) {
     _canvas->saveProject();
   } else if (event->matches(QKeySequence::Save)) {
-    _canvas->saveDocument();
+    onSave();
   } else if (event->matches(QKeySequence::Open)) {
-    _canvas->openFile();
+    onOpenFile();
   } else if (event->matches(QKeySequence::New)) {
     onNewCanvas();
   } else if (event->matches(QKeySequence::SelectAll)) {
@@ -1827,6 +2101,11 @@ void MainWindow::keyPressEvent(QKeyEvent *event) {
     _toolPanel->onActionTextOnPath();
   } else if (event->key() == Qt::Key_T && !ctrl) {
     _toolPanel->onActionText();
+  } else if (event->key() == Qt::Key_X && !ctrl &&
+             (event->modifiers() & Qt::ShiftModifier)) {
+    _toolPanel->onActionFreeArea();
+  } else if (event->key() == Qt::Key_X && !ctrl) {
+    _toolPanel->onActionArea();
   } else if (event->key() == Qt::Key_M && !ctrl) {
     _toolPanel->onActionMermaid();
   } else if (event->key() == Qt::Key_F && !ctrl) {
@@ -1931,7 +2210,73 @@ void MainWindow::openPath(const QString &path) {
   _canvas->openRecentFile(path);
 }
 
+void MainWindow::syncColorDisplay() {
+  QColor color = _canvas->getCurrentColor();
 #ifdef HAVE_QT_PDF
+  // On a page, white ink is swapped for one that shows: say so.
+  if (_activeSurface == ActiveSurface::Pdf && _pdfViewer &&
+      _pdfViewer->hasPdf())
+    color = _pdfViewer->penColor();
+#endif
+  // Only showing it: the panel must not send a new fill brush to the canvas.
+  const QSignalBlocker quiet(_toolPanel);
+  _toolPanel->updateColorDisplay(QColor(color.rgb()));
+}
+
+#ifdef HAVE_QT_PDF
+bool MainWindow::canvasIsEmpty() const {
+  if (_canvas->backgroundImageItem())
+    return false;
+  ItemStore *store = _canvas->itemStore();
+  const QList<QGraphicsItem *> items = _canvas->scene()->items();
+  return std::none_of(items.cbegin(), items.cend(), [store](QGraphicsItem *i) {
+    return store && store->idForItem(i).isValid();
+  });
+}
+
+void MainWindow::setCanvasShare(double share) {
+  const int total = _centralSplitter->width();
+  const int canvasWidth = static_cast<int>(total * share);
+  // Sizes follow the widgets' order, which Swap Panel Order can reverse.
+  if (_pdfPanelOnLeft)
+    _centralSplitter->setSizes({total - canvasWidth, canvasWidth});
+  else
+    _centralSplitter->setSizes({canvasWidth, total - canvasWidth});
+}
+
+void MainWindow::revealCanvas() {
+  if (!_pdfPanel || !_pdfPanel->isVisible() || canvasIsEmpty())
+    return;
+  const int index = _centralSplitter->indexOf(_canvas);
+  if (_centralSplitter->sizes().value(index) == 0)
+    setCanvasShare(0.35);
+}
+
+bool MainWindow::confirmPictureExport() {
+  QSettings settings(AppConstants::OrganizationName,
+                     AppConstants::ApplicationName);
+  const QString key = QStringLiteral("pdf/skipPictureExportNotice");
+  if (settings.value(key).toBool() || !_pdfViewer->hasSelectableText())
+    return true;
+  QMessageBox box(
+      QMessageBox::Information, tr("Export Annotated PDF"),
+      tr("Each page of the exported PDF will be a picture. Its text can no "
+         "longer be selected or searched, and the file may be much larger "
+         "than the original.\n\nThe original file is not changed."),
+      QMessageBox::Cancel, this);
+  QPushButton *proceed =
+      box.addButton(tr("Export Anyway"), QMessageBox::AcceptRole);
+  box.setDefaultButton(proceed);
+  auto *again = new QCheckBox(tr("Don't show this again"), &box);
+  box.setCheckBox(again);
+  box.exec();
+  if (box.clickedButton() != proceed)
+    return false;
+  if (again->isChecked())
+    settings.setValue(key, true);
+  return true;
+}
+
 void MainWindow::setupPdfViewer() {
   // Create PDF panel with its own layout (includes thumbnail rail + viewer)
   _pdfPanel = new QFrame(this);
@@ -1991,8 +2336,12 @@ void MainWindow::setupPdfViewer() {
             _activeSurface = ActiveSurface::Pdf;
             onCursorPositionChanged(pos);
           });
-  connect(_pdfViewer, &PdfViewer::pdfLoaded, this,
-          [this]() { showPdfPanel(); });
+  connect(_pdfViewer, &PdfViewer::pdfLoaded, this, [this]() {
+    showPdfPanel();
+    // However it was opened (dialog, drop, command line, recent menu).
+    if (!_pdfViewer->sourcePath().isEmpty())
+      RecentFilesManager::instance().addRecentFile(_pdfViewer->sourcePath());
+  });
   connect(_pdfViewer, &PdfViewer::pdfClosed, this,
           [this]() { hidePdfPanel(); });
   connect(_pdfViewer, &PdfViewer::errorOccurred, this,
@@ -2325,21 +2674,17 @@ void MainWindow::updatePdfZoomCombo(double zoomPercent) {
 
 void MainWindow::showPdfPanel() {
   // Split ratio: the PDF panel also hosts the page-thumbnail strip, so it
-  // needs the larger share for the page itself to stay readable.
+  // needs the larger share for the page itself to stay readable. An empty
+  // canvas gets nothing: the page has the whole width.
   static constexpr double CANVAS_RATIO = 0.35;
-  static constexpr double PDF_RATIO = 0.65;
 
-  if (_pdfPanel) {
+  if (_pdfPanel && !_pdfPanel->isVisible()) {
     _pdfPanel->show();
-    // Set splitter sizes to show both canvas and PDF panel
-    int totalWidth = _centralSplitter->width();
-    int canvasWidth = static_cast<int>(totalWidth * CANVAS_RATIO);
-    int pdfWidth = static_cast<int>(totalWidth * PDF_RATIO);
-    // Sizes follow the widgets' order, which Swap Panel Order can reverse.
-    if (_pdfPanelOnLeft)
-      _centralSplitter->setSizes({pdfWidth, canvasWidth});
-    else
-      _centralSplitter->setSizes({canvasWidth, pdfWidth});
+    const bool empty = canvasIsEmpty();
+    setCanvasShare(empty ? 0.0 : CANVAS_RATIO);
+    if (empty)
+      statusBar()->showMessage(
+          tr("Drag the divider at the edge to bring the canvas back"), 6000);
   }
 
   // Sync PDF viewer settings with canvas settings
@@ -2354,6 +2699,10 @@ void MainWindow::showPdfPanel() {
     _pdfViewer->setPenColor(penColor);
     _pdfViewer->setPenWidth(_canvas->getCurrentBrushSize());
     _pdfViewer->setFilledShapes(_canvas->isFilledShapes());
+    // Keyboard, undo and zoom belong to the page that was just opened.
+    _pdfViewer->setFocus(Qt::OtherFocusReason);
+    _activeSurface = ActiveSurface::Pdf;
+    syncColorDisplay();
   }
 
   _pdfToolBar->show();
@@ -2377,6 +2726,10 @@ void MainWindow::hidePdfPanel() {
   _pdfToolBar->hide();
   _pdfModeTitle = false;
   updateWindowTitle();
+  // Back to what the canvas is doing: its zoom and ink.
+  _activeSurface = ActiveSurface::Canvas;
+  onZoomChanged(_canvas->getCurrentZoom());
+  syncColorDisplay();
   if (_exportAnnotatedPdfAction)
     _exportAnnotatedPdfAction->setEnabled(false);
   if (_closePdfAction)
@@ -2428,9 +2781,7 @@ void MainWindow::onPdfPageChanged(int pageIndex, int pageCount) {
 }
 
 void MainWindow::onPdfZoomChanged(double zoom) {
-  if (_toolPanel) {
-    _toolPanel->updateZoomDisplay(zoom);
-  }
+  onZoomChanged(zoom);
   updatePdfZoomCombo(zoom);
 }
 
@@ -2459,6 +2810,8 @@ void MainWindow::onExportAnnotatedPdf() {
     return;
   }
   _pdfViewer->commitPendingEdits(); // include what is still being typed
+  if (!confirmPictureExport())
+    return;
 
   const QString source = _pdfViewer->sourcePath();
   QString suggested;

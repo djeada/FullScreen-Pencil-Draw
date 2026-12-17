@@ -472,6 +472,7 @@ set(CANVAS_TEST_SOURCES
     ../src/core/raster_surface.cpp
     ../src/core/recent_files_manager.cpp
     ../src/core/recovery_store.cpp
+    ../src/core/region_ops.cpp
     ../src/core/scene_controller.cpp
     ../src/core/snap_engine.cpp
     ../src/core/theme_manager.cpp
@@ -480,13 +481,17 @@ set(CANVAS_TEST_SOURCES
     ../src/widgets/alignment_dialog.cpp
     ../src/widgets/animated_button.cpp
     ../src/widgets/architecture_elements.cpp
+    ../src/widgets/attachments.cpp
     ../src/widgets/busy_spinner_overlay.cpp
     ../src/widgets/canvas.cpp
+    ../src/widgets/canvas_area.cpp
+    ../src/widgets/canvas_connectors.cpp
+    ../src/widgets/canvas_diagram.cpp
+    ../src/widgets/canvas_image.cpp
     ../src/widgets/color_curves_dialog.cpp
     ../src/widgets/dock_title_bar.cpp
     ../src/widgets/electronics_elements.cpp
     ../src/widgets/element_factory.cpp
-    ../src/widgets/image_size_dialog.cpp
     ../src/widgets/latex_text_item.cpp
     ../src/widgets/layer_panel.cpp
     ../src/widgets/page_thumbnail_panel.cpp
@@ -494,6 +499,7 @@ set(CANVAS_TEST_SOURCES
     ../src/widgets/pdf_viewer.cpp
     ../src/widgets/mermaid_text_item.cpp
     ../src/widgets/perspective_transform_dialog.cpp
+    ../src/widgets/region_bar.cpp
     ../src/widgets/resize_canvas_dialog.cpp
     ../src/widgets/rotation_dialog.cpp
     ../src/widgets/scale_dialog.cpp
@@ -643,6 +649,46 @@ endif()
 set_target_properties(test_document_integrity PROPERTIES AUTOMOC ON)
 add_test(NAME TestDocumentIntegrity COMMAND test_document_integrity)
 
+# End-to-end editing workflows (photo overlays, cut-outs, diagrams, ...)
+add_executable(test_workflows
+    test_workflows.cpp
+    ${CANVAS_TEST_SOURCES}
+    ../resources/ui_icons.qrc
+    ../resources/resources.qrc
+)
+target_include_directories(test_workflows PRIVATE
+    $<TARGET_PROPERTY:test_canvas_interaction,INCLUDE_DIRECTORIES>
+)
+target_link_libraries(test_workflows PRIVATE
+    $<TARGET_PROPERTY:test_canvas_interaction,LINK_LIBRARIES>
+)
+target_compile_definitions(test_workflows PRIVATE
+    $<TARGET_PROPERTY:test_canvas_interaction,COMPILE_DEFINITIONS>
+)
+set_target_properties(test_workflows PROPERTIES AUTOMOC ON)
+add_test(NAME TestWorkflows COMMAND test_workflows)
+
+# Annotating PDFs, and the window around the PDF viewer
+if(Qt${QT_VERSION_MAJOR}Pdf_FOUND)
+    add_executable(test_pdf_workflows
+        test_pdf_workflows.cpp
+        ${CANVAS_TEST_SOURCES}
+        ../resources/ui_icons.qrc
+        ../resources/resources.qrc
+    )
+    target_include_directories(test_pdf_workflows PRIVATE
+        $<TARGET_PROPERTY:test_canvas_interaction,INCLUDE_DIRECTORIES>
+    )
+    target_link_libraries(test_pdf_workflows PRIVATE
+        $<TARGET_PROPERTY:test_canvas_interaction,LINK_LIBRARIES>
+    )
+    target_compile_definitions(test_pdf_workflows PRIVATE
+        $<TARGET_PROPERTY:test_canvas_interaction,COMPILE_DEFINITIONS>
+    )
+    set_target_properties(test_pdf_workflows PROPERTIES AUTOMOC ON)
+    add_test(NAME TestPdfWorkflows COMMAND test_pdf_workflows)
+endif()
+
 # Every test is headless: no display server is needed locally or in CI.
 get_property(_fspd_tests DIRECTORY PROPERTY TESTS)
 set_tests_properties(${_fspd_tests} PROPERTIES
@@ -653,7 +699,7 @@ set_tests_properties(${_fspd_tests} PROPERTIES
 # Add custom target to run all tests
 add_custom_target(run_tests
     COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure
-    DEPENDS test_item_store test_project_serializer test_image_filters test_perspective_transform test_snap_engine test_text_whitespace test_latex_unicode test_latex_source test_busy_spinner_overlay test_brush_tip test_rotation_dialog test_alignment_dialog test_transform_action test_group_clipboard test_side_tab_bar test_undo_redo_manager test_canvas_interaction test_raster_surface test_document_integrity
+    DEPENDS test_item_store test_project_serializer test_image_filters test_perspective_transform test_snap_engine test_text_whitespace test_latex_unicode test_latex_source test_busy_spinner_overlay test_brush_tip test_rotation_dialog test_alignment_dialog test_transform_action test_group_clipboard test_side_tab_bar test_undo_redo_manager test_canvas_interaction test_raster_surface test_document_integrity test_workflows
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
 )
 foreach(extra_test test_pdf_page_cache test_architecture_elements

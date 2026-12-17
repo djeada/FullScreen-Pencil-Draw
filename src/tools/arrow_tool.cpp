@@ -19,7 +19,7 @@ ArrowTool::~ArrowTool() = default;
 QGraphicsItem *ArrowTool::createShape(const QPointF &startPos) {
   // Create a temporary rectangle to show the arrow preview
   auto *rect = new QGraphicsRectItem(QRectF(startPos, startPos));
-  rect->setPen(renderer_->currentPen());
+  rect->setPen(shapePen());
   return rect;
 }
 
@@ -53,7 +53,7 @@ void ArrowTool::drawArrow(const QPointF &start, const QPointF &end) {
 
   // Create line (no flags — the group itself will be selectable/movable)
   auto *line = new QGraphicsLineItem(QLineF(start, end));
-  line->setPen(renderer_->currentPen());
+  line->setPen(shapePen());
 
   // Calculate arrowhead
   double angle = std::atan2(-(end.y() - start.y()), end.x() - start.x());

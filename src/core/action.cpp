@@ -11,6 +11,7 @@
 #include "../widgets/text_on_path_item.h"
 #include "item_store.h"
 #include "layer.h"
+#include "scene_utils.h"
 #include <QAbstractGraphicsShapeItem>
 #include <QGraphicsColorizeEffect>
 #include <QGraphicsItemGroup>
@@ -18,6 +19,7 @@
 #include <QGraphicsPathItem>
 #include <QGraphicsPixmapItem>
 #include <QGraphicsTextItem>
+#include <QSet>
 #include <utility>
 
 Action::~Action() = default;
@@ -373,7 +375,12 @@ GroupAction::GroupAction(const ItemId &groupId, const QList<ItemId> &itemIds,
                          ItemCallback onAdd, ItemCallback onRemove)
     : groupId_(groupId), itemIds_(itemIds), itemStore_(store),
       originalPositions_(originalPositions), onAdd_(std::move(onAdd)),
-      onRemove_(std::move(onRemove)) {}
+      onRemove_(std::move(onRemove)) {
+  // Created right after the items were taken out of their layers.
+  for (const ItemId &id : itemIds_)
+    originalIndices_.append(
+        Layer::removedFromIndex(itemStore_ ? itemStore_->item(id) : nullptr));
+}
 
 GroupAction::~GroupAction() = default;
 
@@ -413,9 +420,16 @@ void GroupAction::undo() {
           item->data(0).toString() != QLatin1String("locked");
       item->setFlag(QGraphicsItem::ItemIsSelectable, interactiveItem);
       item->setFlag(QGraphicsItem::ItemIsMovable, interactiveItem);
-      if (onAdd_) {
-        onAdd_(item);
-      }
+    }
+  }
+
+  // Back into the layers in reverse order of removal, so every recorded
+  // index is valid again and the stacking order is exactly restored.
+  for (int i = itemIds_.size() - 1; i >= 0; --i) {
+    QGraphicsItem *item = itemStore_->item(itemIds_[i]);
+    if (item && onAdd_) {
+      Layer::setRestoreIndex(item, originalIndices_.value(i, -1));
+      onAdd_(item);
     }
   }
 }
@@ -444,6 +458,7 @@ void GroupAction::redo() {
   for (const ItemId &id : itemIds_) {
     QGraphicsItem *item = itemStore_->item(id);
     if (item && item->scene()) {
+      item->setSelected(false);
       scene->removeItem(item);
       if (onRemove_) {
         onRemove_(item);
@@ -460,7 +475,7 @@ void GroupAction::redo() {
   }
 
   // Add group to scene
-  scene->addItem(group);
+  addToScene(scene, group);
   group->setFlags(QGraphicsItem::ItemIsSelectable |
                   QGraphicsItem::ItemIsMovable);
   if (onAdd_) {
@@ -475,7 +490,10 @@ UngroupAction::UngroupAction(const ItemId &groupId,
                              ItemCallback onRemove)
     : groupId_(groupId), itemIds_(itemIds), itemStore_(store),
       groupPosition_(groupPosition), onAdd_(std::move(onAdd)),
-      onRemove_(std::move(onRemove)) {}
+      onRemove_(std::move(onRemove)) {
+  groupIndex_ = Layer::removedFromIndex(itemStore_ ? itemStore_->item(groupId_)
+                                                   : nullptr);
+}
 
 UngroupAction::~UngroupAction() = default;
 
@@ -503,6 +521,7 @@ void UngroupAction::undo() {
   for (const ItemId &id : itemIds_) {
     QGraphicsItem *item = itemStore_->item(id);
     if (item && item->scene()) {
+      item->setSelected(false);
       scene->removeItem(item);
       if (onRemove_) {
         onRemove_(item);
@@ -519,11 +538,12 @@ void UngroupAction::undo() {
   }
 
   // Add group to scene
-  scene->addItem(group);
+  addToScene(scene, group);
   group->setPos(groupPosition_);
   group->setFlags(QGraphicsItem::ItemIsSelectable |
                   QGraphicsItem::ItemIsMovable);
   if (onAdd_) {
+    Layer::setRestoreIndex(group, groupIndex_);
     onAdd_(group);
   }
 }
@@ -600,4 +620,65 @@ void ReorderAction::redo() {
     return;
 
   layerManager_->reorderItem(itemId_, newIndex_);
+}
+
+// LayerStackAction implementation
+namespace {
+QList<ItemId> stateItems(const LayerStackState &state) {
+  QList<ItemId> ids;
+  for (const LayerState &layer : state.layers)
+    ids.append(layer.itemIds);
+  return ids;
+}
+
+/// Items of @p state that @p other does not contain.
+QList<ItemId> onlyIn(const LayerStackState &state,
+                     const LayerStackState &other) {
+  const QList<ItemId> otherIds = stateItems(other);
+  const QSet<ItemId> excluded(otherIds.cbegin(), otherIds.cend());
+  QList<ItemId> result;
+  for (const ItemId &id : stateItems(state))
+    if (!excluded.contains(id))
+      result.append(id);
+  return result;
+}
+} // namespace
+
+LayerStackAction::LayerStackAction(QString description, LayerManager *layers,
+                                   ItemStore *store, LayerStackState before,
+                                   LayerStackState after)
+    : description_(std::move(description)), layers_(layers), store_(store),
+      before_(std::move(before)), after_(std::move(after)) {
+  updateMemoryCost();
+}
+
+void LayerStackAction::collectReferencedItems(QVector<ItemId> &out) const {
+  for (const ItemId &id : onlyIn(before_, after_))
+    out.append(id);
+  for (const ItemId &id : onlyIn(after_, before_))
+    out.append(id);
+}
+
+void LayerStackAction::updateMemoryCost() {
+  memoryCost_ = kBaseActionCost;
+  if (!store_)
+    return;
+  QVector<ItemId> ids;
+  collectReferencedItems(ids);
+  for (const ItemId &id : ids)
+    memoryCost_ += estimateItemBytes(store_->parkedItem(id));
+}
+
+void LayerStackAction::apply(const LayerStackState &target,
+                             const LayerStackState &current) {
+  if (!layers_)
+    return;
+  if (store_) {
+    for (const ItemId &id : onlyIn(current, target))
+      store_->scheduleDelete(id, true);
+    for (const ItemId &id : onlyIn(target, current))
+      store_->restoreItem(id);
+  }
+  layers_->restoreState(target, &current);
+  updateMemoryCost();
 }

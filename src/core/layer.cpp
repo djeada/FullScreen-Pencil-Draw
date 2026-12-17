@@ -3,11 +3,66 @@
  * @brief Implementation of the Layer system.
  */
 #include "layer.h"
+#include "../widgets/electronics_elements.h"
+#include "../widgets/item_painting.h"
+#include "../widgets/wire_item.h"
+#include "app_constants.h"
 #include "item_store.h"
 #include "project_serializer.h"
 #include "scene_controller.h"
 #include <QGraphicsItemGroup>
+#include <QHash>
+#include <QPainter>
+#include <QSet>
 #include <algorithm>
+#include <cmath>
+
+namespace {
+// Keys for QGraphicsItem::data() (0 is the per-item lock).
+constexpr int kRemovedIndexKey = 0x4c5949; // "LYI"
+constexpr int kRestoreIndexKey = 0x4c5952; // "LYR"
+
+void collectTree(const QGraphicsItem *item, QSet<const QGraphicsItem *> &out) {
+  out.insert(item);
+  for (const QGraphicsItem *child : item->childItems())
+    collectTree(child, out);
+}
+
+// Pair up every item of a tree with its counterpart in a copy of that tree.
+void mapTree(const QGraphicsItem *original, QGraphicsItem *copy,
+             QHash<const QGraphicsItem *, QGraphicsItem *> &map) {
+  map.insert(original, copy);
+  const auto originals = original->childItems();
+  const auto copies = copy->childItems();
+  if (originals.size() != copies.size())
+    return;
+  for (int i = 0; i < originals.size(); ++i)
+    mapTree(originals.at(i), copies.at(i), map);
+}
+} // namespace
+
+int Layer::removedFromIndex(const QGraphicsItem *item) {
+  const QVariant index = item ? item->data(kRemovedIndexKey) : QVariant();
+  return index.isValid() ? index.toInt() : -1;
+}
+
+void Layer::setRestoreIndex(QGraphicsItem *item, int index) {
+  if (item && index >= 0)
+    item->setData(kRestoreIndexKey, index);
+}
+
+void Layer::insertId(const ItemId &id, QGraphicsItem *item) {
+  int at = itemIds_.size();
+  if (item) {
+    const QVariant hint = item->data(kRestoreIndexKey);
+    if (hint.isValid()) {
+      at = qBound(0, hint.toInt(), at);
+      item->setData(kRestoreIndexKey, QVariant());
+    }
+  }
+  itemIds_.insert(at, id);
+  notifyChanged();
+}
 
 // Layer implementation
 Layer::Layer(const QString &name, Type type)
@@ -21,7 +76,8 @@ Layer::Layer(Layer &&other) noexcept
     : id_(other.id_), name_(std::move(other.name_)), type_(other.type_),
       visible_(other.visible_), locked_(other.locked_),
       opacity_(other.opacity_), blendMode_(other.blendMode_),
-      itemIds_(std::move(other.itemIds_)), itemStore_(other.itemStore_) {}
+      itemIds_(std::move(other.itemIds_)), itemStore_(other.itemStore_),
+      changed_(std::move(other.changed_)) {}
 
 Layer &Layer::operator=(Layer &&other) noexcept {
   if (this != &other) {
@@ -34,6 +90,7 @@ Layer &Layer::operator=(Layer &&other) noexcept {
     blendMode_ = other.blendMode_;
     itemIds_ = std::move(other.itemIds_);
     itemStore_ = other.itemStore_;
+    changed_ = std::move(other.changed_);
   }
   return *this;
 }
@@ -71,6 +128,12 @@ void Layer::applyLockToItem(QGraphicsItem *item) const {
     item->setFlag(QGraphicsItem::ItemIsSelectable, true);
     item->setFlag(QGraphicsItem::ItemIsMovable, true);
   }
+}
+
+qreal Layer::ownOpacity(const QGraphicsItem *item) {
+  const QVariant own =
+      item ? item->data(AppConstants::ItemOpacityDataKey) : QVariant();
+  return own.isValid() ? qBound(0.0, own.toDouble(), 1.0) : 1.0;
 }
 
 void Layer::setOpacity(qreal opacity) {
@@ -120,9 +183,9 @@ void Layer::addItem(QGraphicsItem *item) {
 
   ItemId id = itemStore_->idForItem(item);
   if (id.isValid() && !itemIds_.contains(id)) {
-    itemIds_.append(id);
+    insertId(id, item);
     item->setVisible(visible_);
-    item->setOpacity(opacity_);
+    item->setOpacity(opacity_ * ownOpacity(item));
     // Also when unlocked: an item coming from a locked layer (merge,
     // flatten, undo) must become selectable again.
     applyLockToItem(item);
@@ -134,15 +197,15 @@ void Layer::addItem(const ItemId &id, ItemStore *store) {
     return;
   }
 
+  QGraphicsItem *item = store ? store->item(id) : nullptr;
   if (!itemIds_.contains(id)) {
-    itemIds_.append(id);
+    insertId(id, item);
   }
 
   // Apply layer properties to item
-  QGraphicsItem *item = store ? store->item(id) : nullptr;
   if (item) {
     item->setVisible(visible_);
-    item->setOpacity(opacity_);
+    item->setOpacity(opacity_ * ownOpacity(item));
     // Also when unlocked: an item coming from a locked layer (merge,
     // flatten, undo) must become selectable again.
     applyLockToItem(item);
@@ -156,12 +219,21 @@ bool Layer::removeItem(QGraphicsItem *item) {
 
   ItemId id = itemStore_->idForItem(item);
   if (id.isValid()) {
-    return itemIds_.removeOne(id);
+    const int index = itemIds_.indexOf(id);
+    if (index >= 0) {
+      item->setData(kRemovedIndexKey, index);
+      return removeItem(id);
+    }
   }
   return false;
 }
 
-bool Layer::removeItem(const ItemId &id) { return itemIds_.removeOne(id); }
+bool Layer::removeItem(const ItemId &id) {
+  if (!itemIds_.removeOne(id))
+    return false;
+  notifyChanged();
+  return true;
+}
 
 bool Layer::moveItemUp(const ItemId &id) {
   int idx = itemIds_.indexOf(id);
@@ -169,6 +241,7 @@ bool Layer::moveItemUp(const ItemId &id) {
     return false;
   }
   itemIds_.swapItemsAt(idx, idx + 1);
+  notifyChanged();
   return true;
 }
 
@@ -178,6 +251,7 @@ bool Layer::moveItemDown(const ItemId &id) {
     return false;
   }
   itemIds_.swapItemsAt(idx, idx - 1);
+  notifyChanged();
   return true;
 }
 
@@ -188,6 +262,7 @@ bool Layer::moveItemToTop(const ItemId &id) {
   }
   itemIds_.removeAt(idx);
   itemIds_.append(id);
+  notifyChanged();
   return true;
 }
 
@@ -198,6 +273,7 @@ bool Layer::moveItemToBottom(const ItemId &id) {
   }
   itemIds_.removeAt(idx);
   itemIds_.prepend(id);
+  notifyChanged();
   return true;
 }
 
@@ -208,6 +284,7 @@ bool Layer::moveItem(int fromIndex, int toIndex) {
   }
   ItemId id = itemIds_.takeAt(fromIndex);
   itemIds_.insert(toIndex, id);
+  notifyChanged();
   return true;
 }
 
@@ -240,7 +317,10 @@ bool Layer::containsItem(const ItemId &id) const {
   return itemIds_.contains(id);
 }
 
-void Layer::clear() { itemIds_.clear(); }
+void Layer::clear() {
+  itemIds_.clear();
+  notifyChanged();
+}
 
 void Layer::updateItemsVisibility() {
   if (!itemStore_) {
@@ -272,7 +352,7 @@ void Layer::updateItemsOpacity() {
       itemIds_.removeAt(i);
       continue;
     }
-    item->setOpacity(opacity_);
+    item->setOpacity(opacity_ * ownOpacity(item));
   }
 }
 
@@ -286,11 +366,34 @@ LayerManager::LayerManager(QGraphicsScene *scene, QObject *parent)
 
 LayerManager::~LayerManager() = default;
 
-Layer *LayerManager::createLayer(const QString &name, Layer::Type type) {
+std::unique_ptr<Layer> LayerManager::makeLayer(const QString &name,
+                                               Layer::Type type) {
   auto layer = std::make_unique<Layer>(name, type);
   if (itemStore_) {
     layer->setItemStore(itemStore_);
   }
+  layer->setChangeCallback([this]() { scheduleContentsChanged(); });
+  return layer;
+}
+
+void LayerManager::scheduleContentsChanged() {
+  if (contentsChangePending_)
+    return;
+  contentsChangePending_ = true;
+  QMetaObject::invokeMethod(
+      this,
+      [this]() {
+        contentsChangePending_ = false;
+        // Close the z gaps removals leave behind, or the next item added
+        // on top of the list would draw underneath older ones.
+        updateLayerZOrder();
+        emit layerContentsChanged();
+      },
+      Qt::QueuedConnection);
+}
+
+Layer *LayerManager::createLayer(const QString &name, Layer::Type type) {
+  auto layer = makeLayer(name, type);
   Layer *ptr = layer.get();
   layers_.push_back(std::move(layer));
 
@@ -305,6 +408,9 @@ Layer *LayerManager::createLayer(const QString &name, Layer::Type type) {
 }
 
 void LayerManager::setItemStore(ItemStore *store) {
+  if (itemStore_) {
+    disconnect(itemStore_, nullptr, this, nullptr);
+  }
   itemStore_ = store;
   for (auto &layer : layers_) {
     if (layer) {
@@ -339,7 +445,24 @@ bool LayerManager::deleteLayer(int index, bool keepItemsForUndo) {
   emit layerRemoved(layer);
 
   // Remove items from scene and delete them via controller/store
-  const QList<ItemId> ids = layer->itemIds();
+  QList<ItemId> ids = layer->itemIds();
+  // Wires on other layers must go with the elements they connect, or they
+  // stay behind attached to nothing (and are dropped on the next reload).
+  if (itemStore_) {
+    QSet<const QGraphicsItem *> doomed;
+    for (const QGraphicsItem *item : layer->items())
+      collectTree(item, doomed);
+    for (const auto &other : layers_) {
+      if (other.get() == layer)
+        continue;
+      for (const ItemId &id : other->itemIds()) {
+        auto *wire = dynamic_cast<WireItem *>(itemStore_->item(id));
+        if (wire && (doomed.contains(wire->sourceElement()) ||
+                     doomed.contains(wire->destElement())))
+          ids.append(id);
+      }
+    }
+  }
   if (sceneController_) {
     for (const ItemId &id : ids) {
       sceneController_->removeItem(id, keepItemsForUndo);
@@ -550,9 +673,83 @@ void LayerManager::addItemToActiveLayer(QGraphicsItem *item) {
     // and below higher ones) instead of leaving it at z = 0.
     const int position = id.isValid() ? active->itemIds().indexOf(id)
                                       : active->itemIds().size() - 1;
-    item->setZValue(static_cast<qreal>(activeLayerIndex_) * kLayerZSpacing +
-                    static_cast<qreal>(qMax(0, position)));
+    const qreal z = static_cast<qreal>(activeLayerIndex_) * kLayerZSpacing +
+                    static_cast<qreal>(qMax(0, position));
+    item->setZValue(z);
+    // Deleting items leaves gaps in the z-values below: renumber when the
+    // item listed underneath would still draw over this one.
+    if (position > 0 && itemStore_) {
+      QGraphicsItem *below =
+          itemStore_->item(active->itemIds().at(position - 1));
+      if (below && below->zValue() >= z)
+        updateLayerZOrder();
+    }
   }
+}
+
+bool LayerManager::moveLayer(int from, int to) {
+  const int count = static_cast<int>(layers_.size());
+  if (from < 0 || from >= count || to < 0 || to >= count || from == to)
+    return false;
+  const Layer *active = activeLayer();
+  std::unique_ptr<Layer> moved = std::move(layers_[from]);
+  layers_.erase(layers_.begin() + from);
+  layers_.insert(layers_.begin() + to, std::move(moved));
+  for (int i = 0; i < count; ++i)
+    if (layers_[i].get() == active)
+      activeLayerIndex_ = i;
+  updateLayerZOrder();
+  emit layerOrderChanged();
+  return true;
+}
+
+bool LayerManager::moveItemsToLayer(const QList<ItemId> &ids,
+                                    const QUuid &layerId, int index) {
+  Layer *target = layer(layerId);
+  if (!target)
+    return false;
+  QList<QList<ItemId>> before;
+  for (const auto &l : layers_)
+    before.append(l->itemIds());
+
+  QList<ItemId> moving;
+  for (const ItemId &id : ids) {
+    if (moving.contains(id))
+      continue;
+    if (Layer *source = findLayerForItem(id)) {
+      source->removeItem(id);
+      moving.append(id);
+    }
+  }
+  index = qBound(0, index, target->itemCount());
+  for (const ItemId &id : moving) {
+    target->addItem(id, itemStore_);
+    target->moveItem(target->indexOfItem(id), index++);
+  }
+
+  bool changed = false;
+  for (size_t i = 0; i < layers_.size(); ++i)
+    changed =
+        changed || layers_[i]->itemIds() != before.at(static_cast<int>(i));
+  if (!changed)
+    return false;
+  updateLayerZOrder();
+  emit itemOrderChanged();
+  return true;
+}
+
+bool LayerManager::mergeDownNeedsPicture(int index) const {
+  if (index <= 0 || index >= static_cast<int>(layers_.size())) {
+    return false;
+  }
+  const Layer &source = *layers_[index];
+  const Layer &target = *layers_[index - 1];
+  // With nothing to mix with, one layer's settings describe the result.
+  if (source.items().isEmpty() || target.items().isEmpty()) {
+    return false;
+  }
+  return source.blendMode() != Layer::BlendMode::Normal ||
+         !qFuzzyCompare(1.0 + source.opacity(), 1.0 + target.opacity());
 }
 
 bool LayerManager::mergeDown(int index) {
@@ -563,9 +760,20 @@ bool LayerManager::mergeDown(int index) {
   Layer *source = layers_[index].get();
   Layer *target = layers_[index - 1].get();
 
-  // Move all items from source to target
-  for (const ItemId &id : source->itemIds()) {
-    target->addItem(id, itemStore_);
+  if (mergeDownNeedsPicture(index) && itemStore_ && scene_) {
+    if (!mergeIntoPicture(*source, *target)) {
+      return false;
+    }
+  } else {
+    // Onto an empty layer the objects keep the look of the one they had.
+    if (target->items().isEmpty() && !source->items().isEmpty()) {
+      target->setOpacity(source->opacity());
+      target->setBlendMode(source->blendMode());
+    }
+    // Move all items from source to target
+    for (const ItemId &id : source->itemIds()) {
+      target->addItem(id, itemStore_);
+    }
   }
   source->clear();
 
@@ -574,6 +782,84 @@ bool LayerManager::mergeDown(int index) {
     return false;
   // The merged result is the layer below: make it the active one.
   setActiveLayer(index - 1);
+  updateLayerZOrder();
+  return true;
+}
+
+bool LayerManager::mergeIntoPicture(Layer &source, Layer &target) {
+  const QList<QGraphicsItem *> lower = target.items();
+  const QList<QGraphicsItem *> upper = source.items();
+
+  QRectF bounds;
+  bool hasPixels = false;
+  for (const QList<QGraphicsItem *> &items : {lower, upper}) {
+    for (QGraphicsItem *item : items) {
+      bounds |= item->mapRectToScene(item->boundingRect() |
+                                     item->childrenBoundingRect());
+      hasPixels |= dynamic_cast<QGraphicsPixmapItem *>(item) != nullptr;
+    }
+  }
+  const QRect area = bounds.toAlignedRect();
+  if (area.isEmpty()) {
+    return false;
+  }
+  // Shapes and writing are drawn finer than the canvas so that they stay
+  // sharp when zoomed; pictures are kept pixel for pixel.
+  constexpr double kMaxPixels = 32e6;
+  const double scale = qMin(
+      hasPixels ? 1.0 : 2.0,
+      std::sqrt(kMaxPixels / (double(area.width()) * double(area.height()))));
+  const QSize size(qMax(1, int(std::ceil(area.width() * scale))),
+                   qMax(1, int(std::ceil(area.height() * scale))));
+
+  auto paintLayer = [&](const QList<QGraphicsItem *> &items) {
+    QImage image(size, QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    painter.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing |
+                           QPainter::SmoothPixmapTransform);
+    painter.scale(scale, scale);
+    painter.translate(-area.topLeft());
+    const QTransform base = painter.worldTransform();
+    for (QGraphicsItem *item : items) {
+      paintItemTree(&painter, item, base, /*paintSelection=*/false);
+    }
+    return image;
+  };
+  QImage picture = paintLayer(lower);
+  if (picture.isNull()) {
+    return false;
+  }
+  {
+    const QImage above = paintLayer(upper);
+    if (above.isNull()) {
+      return false;
+    }
+    QPainter painter(&picture);
+    painter.setCompositionMode(Layer::toCompositionMode(source.blendMode()));
+    painter.drawImage(0, 0, above);
+  }
+
+  // The old objects leave the drawing but stay available for undo.
+  const QList<ItemId> old = target.itemIds() + source.itemIds();
+  target.clear();
+  source.clear();
+  for (const ItemId &id : old) {
+    itemStore_->scheduleDelete(id, true);
+  }
+
+  auto *item = new QGraphicsPixmapItem(QPixmap::fromImage(picture));
+  item->setTransformationMode(Qt::SmoothTransformation);
+  item->setPos(area.topLeft());
+  item->setTransform(QTransform::fromScale(1.0 / scale, 1.0 / scale));
+  item->setFlags(QGraphicsItem::ItemIsSelectable |
+                 QGraphicsItem::ItemIsMovable);
+  scene_->addItem(item);
+  const ItemId id = itemStore_->registerItem(item);
+  // The opacity of both layers is in the pixels now; the blend mode of the
+  // lower layer still applies to the whole.
+  target.setOpacity(1.0);
+  target.addItem(id, itemStore_);
   return true;
 }
 
@@ -692,18 +978,47 @@ Layer *LayerManager::duplicateLayer(int index) {
     newLayer->setBlendMode(source->blendMode());
 
     // Copy the items via the project format, which covers every savable
-    // item type (wires need their elements' identities and are skipped).
+    // item type. Wires are rebuilt afterwards between the copied elements.
     if (itemStore_) {
-      for (const ItemId &id : source->itemIds()) {
-        QGraphicsItem *original = itemStore_->item(id);
-        if (!original)
-          continue;
-        QGraphicsItem *copy = ProjectSerializer::deserializeItem(
-            ProjectSerializer::serializeItem(original));
-        if (!copy)
-          continue;
-        newLayer->addItem(itemStore_->registerItem(copy), itemStore_);
+      const QList<QGraphicsItem *> originals = source->items();
+      QList<QGraphicsItem *> copies;
+      QHash<const QGraphicsItem *, QGraphicsItem *> copyOf;
+      for (QGraphicsItem *original : originals) {
+        QGraphicsItem *copy = nullptr;
+        if (original->type() != WireItem::Type)
+          copy = ProjectSerializer::deserializeItem(
+              ProjectSerializer::serializeItem(original));
+        if (copy) {
+          mapTree(original, copy, copyOf);
+          // Routing wires needs the elements in the scene.
+          itemStore_->registerItem(copy);
+        }
+        copies.append(copy);
       }
+      for (int i = 0; i < originals.size(); ++i) {
+        auto *wire = dynamic_cast<WireItem *>(originals.at(i));
+        if (!wire)
+          continue;
+        // An end on another layer stays connected to that same element.
+        auto end = [&copyOf](ElectronicsElementItem *element) {
+          return dynamic_cast<ElectronicsElementItem *>(
+              copyOf.value(element, element));
+        };
+        ElectronicsElementItem *from = end(wire->sourceElement());
+        ElectronicsElementItem *to = end(wire->destElement());
+        if (!from || !to)
+          continue;
+        auto *copy = new WireItem(from, wire->sourcePin(), to, wire->destPin());
+        copy->setPen(wire->pen());
+        copy->setData(0, wire->data(0));
+        copy->setFlags(wire->flags());
+        itemStore_->registerItem(copy);
+        copy->updatePath();
+        copies[i] = copy;
+      }
+      for (QGraphicsItem *copy : copies)
+        if (copy)
+          newLayer->addItem(itemStore_->idForItem(copy), itemStore_);
     }
     newLayer->setLocked(source->isLocked());
 
@@ -774,11 +1089,30 @@ LayerStackState LayerManager::captureState() const {
   return state;
 }
 
-void LayerManager::restoreState(const LayerStackState &state) {
+void LayerManager::restoreState(const LayerStackState &state,
+                                const LayerStackState *from) {
   if (state.layers.isEmpty())
     return;
+  auto isLive = [this](const ItemId &id) {
+    return !itemStore_ || itemStore_->contains(id);
+  };
+  auto idAt = [](const LayerStackState &s) {
+    return s.layers.isEmpty()
+               ? QUuid()
+               : s.layers
+                     .at(qBound(0, s.activeIndex,
+                                static_cast<int>(s.layers.size()) - 1))
+                     .id;
+  };
+  const QUuid currentActive = activeLayer() ? activeLayer()->id() : QUuid();
+  // What each layer holds now, so that no live item ends up in no layer.
+  QList<QPair<QUuid, QList<ItemId>>> placed;
+  for (const auto &layer : layers_)
+    placed.append({layer->id(), layer->itemIds()});
+
   std::vector<std::unique_ptr<Layer>> rebuilt;
   QList<Layer *> added;
+  QSet<ItemId> covered;
   for (const LayerState &ls : state.layers) {
     std::unique_ptr<Layer> layer;
     for (auto &existing : layers_) {
@@ -787,35 +1121,91 @@ void LayerManager::restoreState(const LayerStackState &state) {
         break;
       }
     }
+    LayerState wanted = ls;
     if (!layer) {
-      layer = std::make_unique<Layer>(ls.name, ls.type);
+      layer = makeLayer(ls.name, ls.type);
       layer->setId(ls.id);
-      layer->setItemStore(itemStore_);
       added.append(layer.get());
+    } else if (from) {
+      for (const LayerState &base : from->layers) {
+        if (base.id != ls.id)
+          continue;
+        // Unchanged by the edit being replayed: keep today's value.
+        if (base.name == ls.name)
+          wanted.name = layer->name();
+        if (base.type == ls.type)
+          wanted.type = layer->type();
+        if (base.visible == ls.visible)
+          wanted.visible = layer->isVisible();
+        if (base.locked == ls.locked)
+          wanted.locked = layer->isLocked();
+        if (base.opacity == ls.opacity)
+          wanted.opacity = layer->opacity();
+        if (base.blendMode == ls.blendMode)
+          wanted.blendMode = layer->blendMode();
+      }
     }
     layer->clear();
-    layer->setName(ls.name);
-    layer->setType(ls.type);
-    layer->setBlendMode(ls.blendMode);
+    layer->setName(wanted.name);
+    layer->setType(wanted.type);
+    layer->setBlendMode(wanted.blendMode);
     // Properties first: addItem() applies them to each item.
-    layer->setVisible(ls.visible);
-    layer->setLocked(ls.locked);
-    layer->setOpacity(ls.opacity);
-    for (const ItemId &id : ls.itemIds)
-      layer->addItem(id, itemStore_);
+    layer->setVisible(wanted.visible);
+    layer->setLocked(wanted.locked);
+    layer->setOpacity(wanted.opacity);
+    for (const ItemId &id : ls.itemIds) {
+      covered.insert(id);
+      if (isLive(id))
+        layer->addItem(id, itemStore_);
+    }
     rebuilt.push_back(std::move(layer));
   }
-  // Layers the state does not know about are gone (their items were moved
-  // into the restored layers above).
-  for (auto &leftover : layers_) {
+
+  // Items the state does not mention (added by something that recorded no
+  // history) stay in their layer, which is kept if need be.
+  for (const auto &entry : placed) {
+    Layer *home = nullptr;
+    for (const ItemId &id : entry.second) {
+      if (covered.contains(id) || !isLive(id))
+        continue;
+      for (const auto &layer : rebuilt)
+        if (layer->id() == entry.first)
+          home = layer.get();
+      if (!home) {
+        for (auto &leftover : layers_) {
+          if (leftover && leftover->id() == entry.first) {
+            leftover->clear();
+            home = leftover.get();
+            rebuilt.push_back(std::move(leftover));
+            break;
+          }
+        }
+      }
+      if (home)
+        home->addItem(id, itemStore_);
+    }
+  }
+
+  QUuid active = idAt(state);
+  const bool keepActive = from && idAt(*from) == active;
+
+  std::vector<std::unique_ptr<Layer>> removed = std::move(layers_);
+  layers_ = std::move(rebuilt);
+  activeLayerIndex_ = 0;
+  for (int i = 0; i < static_cast<int>(layers_.size()); ++i)
+    if (layers_[i]->id() == active)
+      activeLayerIndex_ = i;
+  if (keepActive) {
+    for (int i = 0; i < static_cast<int>(layers_.size()); ++i)
+      if (layers_[i]->id() == currentActive)
+        activeLayerIndex_ = i;
+  }
+  for (auto &leftover : removed) {
     if (leftover)
       emit layerRemoved(leftover.get());
   }
-  layers_ = std::move(rebuilt);
   for (Layer *layer : added)
     emit layerAdded(layer);
-  activeLayerIndex_ =
-      qBound(0, state.activeIndex, static_cast<int>(layers_.size()) - 1);
   updateLayerZOrder();
   emit layerOrderChanged();
   emit activeLayerChanged(activeLayer());

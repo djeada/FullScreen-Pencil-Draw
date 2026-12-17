@@ -17,6 +17,7 @@
 #include <QPainter>
 #include <QString>
 #include <QUuid>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -154,6 +155,9 @@ public:
    */
   static QPainter::CompositionMode toCompositionMode(BlendMode mode);
 
+  /// An object's own opacity, which its layer's opacity multiplies.
+  static qreal ownOpacity(const QGraphicsItem *item);
+
   /**
    * @brief Get the layer type
    * @return The layer type
@@ -277,6 +281,18 @@ public:
    */
   void setItemStore(ItemStore *store) { itemStore_ = store; }
 
+  /// Called whenever the list of items in this layer changes.
+  void setChangeCallback(std::function<void()> callback) {
+    changed_ = std::move(callback);
+  }
+
+  /// Index @p item held when it was last taken out of a layer with
+  /// removeItem(QGraphicsItem *), or -1.
+  static int removedFromIndex(const QGraphicsItem *item);
+  /// Make the next addItem() of @p item insert it at @p index instead of on
+  /// top, to restore the stacking order when an edit is undone.
+  static void setRestoreIndex(QGraphicsItem *item, int index);
+
 private:
   QUuid id_;
   QString name_;
@@ -287,7 +303,13 @@ private:
   BlendMode blendMode_;
   QList<ItemId> itemIds_; // Primary storage: stable ItemIds
   ItemStore *itemStore_;  // For resolving ItemIds to items
+  std::function<void()> changed_;
 
+  void insertId(const ItemId &id, QGraphicsItem *item);
+  void notifyChanged() const {
+    if (changed_)
+      changed_();
+  }
   void updateItemsVisibility();
   void updateItemsOpacity();
   void applyLockToItem(QGraphicsItem *item) const;
@@ -422,6 +444,20 @@ public:
    */
   bool moveLayerDown(int index);
 
+  /// Move the layer at @p from so that it ends up at index @p to.
+  bool moveLayer(int from, int to);
+
+  /**
+   * @brief Move items (possibly across layers) into one layer.
+   * @param ids Items to move, bottom-most first; their order is kept.
+   * @param layerId Destination layer.
+   * @param index Stack position in the destination, counted without the
+   *        moved items.
+   * @return true if anything changed
+   */
+  bool moveItemsToLayer(const QList<ItemId> &ids, const QUuid &layerId,
+                        int index);
+
   /**
    * @brief Move an item one position up (higher z-order) within its layer
    * @param id The ItemId of the item to move
@@ -492,9 +528,19 @@ public:
   void updateLayerZOrder();
 
   /**
-   * @brief Merge a layer with the one below it
-   * @param index The layer index to merge down
-   * @return true if merged successfully
+   * @brief Whether moving the objects down would change how they look, so
+   *        that mergeDown() has to turn both layers into one picture.
+   */
+  bool mergeDownNeedsPicture(int index) const;
+
+  /**
+   * @brief Merge a layer into the layer below it, keeping its appearance
+   * @param index The layer to merge (not the bottom one)
+   * @return true if merged
+   *
+   * Objects are moved and stay editable where that looks the same. When the
+   * upper layer has its own opacity or blend mode and there is something
+   * underneath to mix with, both become a single picture instead.
    */
   bool mergeDown(int index);
 
@@ -529,10 +575,20 @@ public:
 
   /// Snapshot of the layer stack (see LayerState).
   LayerStackState captureState() const;
-  /// Rebuild the layer stack from @p state: layers are reused by id,
-  /// recreated or removed, and every item goes back to its layer and
-  /// position. Items themselves are not created or deleted.
-  void restoreState(const LayerStackState &state);
+  /**
+   * @brief Rebuild the layer stack from @p state: layers are reused by id,
+   * recreated or removed, and every item goes back to its layer and position.
+   * Items themselves are not created or deleted.
+   *
+   * @param from When undoing or redoing an edit, the state that edit left
+   *        behind. Properties (and the active layer) that are equal in
+   *        @p from and @p state were not changed by the edit and keep their
+   *        current value, so later renames, hiding or locking survive.
+   *
+   * A layer that still holds items the state knows nothing about is kept.
+   */
+  void restoreState(const LayerStackState &state,
+                    const LayerStackState *from = nullptr);
 
 signals:
   /**
@@ -569,7 +625,19 @@ signals:
    */
   void itemOrderChanged();
 
+  /**
+   * @brief Emitted (once per event loop turn) after items were added to,
+   * removed from or moved within any layer.
+   */
+  void layerContentsChanged();
+
 private:
+  std::unique_ptr<Layer> makeLayer(const QString &name, Layer::Type type);
+  void scheduleContentsChanged();
+  /// Replace both layers' objects by one picture of @p source over @p target.
+  bool mergeIntoPicture(Layer &source, Layer &target);
+  bool contentsChangePending_ = false;
+
   QGraphicsScene *scene_;
   ItemStore *itemStore_;
   SceneController *sceneController_;
