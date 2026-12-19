@@ -320,6 +320,7 @@ public slots:
   void newCanvas(int width, int height, const QColor &bgColor);
   void toggleGrid();
   void toggleFilledShapes();
+  void setFillStyle(Qt::BrushStyle style, bool applyToSelection = true);
   void setFillBrush(const QBrush &brush);
   void toggleSnapToGrid();
   void toggleSnapToObject();

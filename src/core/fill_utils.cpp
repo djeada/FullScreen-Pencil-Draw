@@ -9,6 +9,7 @@
 #include "action.h"
 #include "item_store.h"
 #include <QAbstractGraphicsShapeItem>
+#include <QConicalGradient>
 #include <QGraphicsColorizeEffect>
 #include <QGraphicsItemGroup>
 #include <QGraphicsLineItem>
@@ -16,11 +17,73 @@
 #include <QGraphicsPixmapItem>
 #include <QGraphicsPolygonItem>
 #include <QGraphicsTextItem>
+#include <QLinearGradient>
 #include <QPointer>
+#include <QRadialGradient>
 #include <QSet>
 #include <QtGlobal>
 #include <algorithm>
 #include <vector>
+
+QBrush makeFillBrush(Qt::BrushStyle style, const QColor &color) {
+  // The default white ink cannot get lighter, and scaling black in either
+  // direction still gives black. Give those gradients a visible second stop.
+  const auto shade = [&color](const QColor &candidate) {
+    if (candidate.rgb() != color.rgb())
+      return candidate;
+    const int gray = color.lightness() > 127 ? 160 : 96;
+    return QColor(gray, gray, gray, color.alpha());
+  };
+  switch (style) {
+  case Qt::LinearGradientPattern: {
+    QLinearGradient gradient(0, 0, 1, 1);
+    gradient.setCoordinateMode(QGradient::ObjectBoundingMode);
+    gradient.setColorAt(0, color);
+    gradient.setColorAt(1, shade(color.lighter(180)));
+    return QBrush(gradient);
+  }
+  case Qt::RadialGradientPattern: {
+    QRadialGradient gradient(0.5, 0.5, 0.5);
+    gradient.setCoordinateMode(QGradient::ObjectBoundingMode);
+    gradient.setColorAt(0, color);
+    gradient.setColorAt(1, shade(color.darker(200)));
+    return QBrush(gradient);
+  }
+  case Qt::ConicalGradientPattern: {
+    QConicalGradient gradient(0.5, 0.5, 0);
+    gradient.setCoordinateMode(QGradient::ObjectBoundingMode);
+    gradient.setColorAt(0, color);
+    gradient.setColorAt(0.5, shade(color.lighter(160)));
+    gradient.setColorAt(1, color);
+    return QBrush(gradient);
+  }
+  default:
+    return QBrush(color, style);
+  }
+}
+
+QColor fillBaseColor(const QBrush &brush) {
+  if (const QGradient *gradient = brush.gradient())
+    return gradient->stops().first().second;
+  return brush.color();
+}
+
+void setFillOpacity(QBrush &brush, int alpha) {
+  if (const QGradient *gradient = brush.gradient()) {
+    QGradient updated = *gradient;
+    QGradientStops stops = updated.stops();
+    for (QGradientStop &stop : stops)
+      stop.second.setAlpha(alpha);
+    updated.setStops(stops);
+    QBrush result(updated);
+    result.setTransform(brush.transform());
+    brush = result;
+  } else {
+    QColor color = brush.color();
+    color.setAlpha(alpha);
+    brush.setColor(color);
+  }
+}
 
 namespace {
 QString mermaidThemeForColor(const QColor &color) {
@@ -144,7 +207,7 @@ bool applyFillToItem(QGraphicsItem *item, ItemStore *store, const QBrush &brush,
     return false;
   }
 
-  const QColor color = brush.color();
+  const QColor color = fillBaseColor(brush);
 
   if (auto *group = dynamic_cast<QGraphicsItemGroup *>(item)) {
     std::vector<std::unique_ptr<Action>> groupActions;

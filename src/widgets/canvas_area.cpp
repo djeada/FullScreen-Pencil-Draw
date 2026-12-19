@@ -396,21 +396,35 @@ bool Canvas::bucketFill(const QPointF &point) {
   }
   const QImage mask =
       createColorSelectionMask(seen, seed, colorSelectTolerance_, true);
-  QImage ink(mask.size(), QImage::Format_ARGB32_Premultiplied);
-  ink.fill(Qt::transparent);
-  const QRgb colour = qPremultiply(fillBrush_.color().rgba());
+  // Fit the gradient to the clicked region, including when it occupies
+  // only a small part of a large photo.
   QRect filled;
   for (int y = 0; y < mask.height(); ++y) {
-    const uchar *from = mask.constScanLine(y);
-    QRgb *to = reinterpret_cast<QRgb *>(ink.scanLine(y));
-    for (int x = 0; x < mask.width(); ++x)
-      if (from[x]) {
-        to[x] = colour;
-        filled |= QRect(x, y, 1, 1);
-      }
+    const uchar *row = mask.constScanLine(y);
+    int left = 0, right = mask.width() - 1;
+    while (left <= right && !row[left])
+      ++left;
+    if (left > right)
+      continue;
+    while (!row[right])
+      --right;
+    filled |= QRect(left, y, right - left + 1, 1);
   }
   if (filled.isEmpty())
     return true;
+
+  QImage ink(filled.size(), QImage::Format_ARGB32_Premultiplied);
+  if (ink.isNull())
+    return false;
+  ink.fill(Qt::transparent);
+  QPainter(&ink).fillRect(ink.rect(), fillBrush_);
+  for (int y = 0; y < ink.height(); ++y) {
+    const uchar *row = mask.constScanLine(filled.y() + y) + filled.x();
+    QRgb *pixels = reinterpret_cast<QRgb *>(ink.scanLine(y));
+    for (int x = 0; x < ink.width(); ++x)
+      if (!row[x])
+        pixels[x] = 0;
+  }
 
   auto undo = std::make_unique<CompositeAction>();
   if (!painting) {
@@ -418,7 +432,7 @@ bool Canvas::bucketFill(const QPointF &point) {
     pixels.setDevicePixelRatio(1); // the ink is pixel for pixel
     {
       QPainter painter(&pixels);
-      painter.drawImage(0, 0, ink);
+      painter.drawImage(filled.topLeft(), ink);
     }
     pixels.setDevicePixelRatio(picture->pixmap().devicePixelRatio());
     editImagePixels(picture, pixels, *undo);
@@ -444,7 +458,7 @@ bool Canvas::bucketFill(const QPointF &point) {
             .toAlignedRect(),
         [&](QPainter &painter) {
           painter.setTransform(toSurface, true);
-          painter.drawImage(corner, ink, filled);
+          painter.drawImage(corner, ink);
         });
     RasterTileDiff diff = paint->surface().endEdit();
     paint->surfaceChanged();

@@ -1637,6 +1637,80 @@ private slots:
     QVERIFY(view.contains(canvas.mapFromScene(QPointF(2880, 1880))));
   }
 
+  void gradientsAreVisibleWithBlackAndWhiteInk() {
+    for (const Qt::BrushStyle style : {Qt::LinearGradientPattern,
+                                      Qt::RadialGradientPattern,
+                                      Qt::ConicalGradientPattern}) {
+      for (QColor ink : {QColor(Qt::white), QColor(Qt::black)}) {
+        ink.setAlpha(96);
+        const QBrush brush = makeFillBrush(style, ink);
+        QCOMPARE(brush.style(), style);
+        const QGradientStops stops = brush.gradient()->stops();
+        QCOMPARE(stops.first().second, ink);
+        QVERIFY(stops.at(1).second.rgb() != ink.rgb());
+        QCOMPARE(stops.at(1).second.alpha(), ink.alpha());
+      }
+    }
+  }
+
+  void fillStyleAppliesToNewAndSelectedShapes() {
+    Canvas canvas;
+    showCanvas(canvas);
+    ToolPanel panel;
+    connect(&panel, &ToolPanel::fillStyleSelected, &canvas,
+            [&canvas](Qt::BrushStyle style) { canvas.setFillStyle(style); });
+    auto *combo = panel.findChild<QComboBox *>("fillStyleCombo");
+    QVERIFY(combo);
+    const auto choose = [combo](Qt::BrushStyle style) {
+      combo->setCurrentIndex(combo->findData(static_cast<int>(style)));
+      emit combo->activated(combo->currentIndex());
+    };
+
+    canvas.setPenColor(Qt::red);
+    choose(Qt::CrossPattern);
+    canvas.setShape("Rectangle");
+    dragScene(canvas, {100, 100}, {200, 200});
+    auto *outline = findItem<QGraphicsRectItem>(canvas.scene());
+    QVERIFY(outline);
+    QCOMPARE(outline->brush().style(), Qt::NoBrush);
+
+    canvas.scene()->clearSelection();
+    canvas.setShapeFillColor(Qt::blue);
+    canvas.setShape("Diamond");
+    dragScene(canvas, {300, 100}, {400, 200});
+    auto *diamond = findItem<QGraphicsPolygonItem>(canvas.scene());
+    QVERIFY(diamond);
+    QCOMPARE(diamond->brush(), QBrush(Qt::blue, Qt::CrossPattern));
+    QCOMPARE(diamond->pen().color(), QColor(Qt::red));
+    QCOMPARE(canvas.currentBrush(), QBrush(Qt::red, Qt::CrossPattern));
+
+    canvas.setShape("Selection");
+    outline->setSelected(true);
+    diamond->setSelected(true);
+    choose(Qt::LinearGradientPattern);
+    QCOMPARE(outline->brush().style(), Qt::NoBrush);
+    const QBrush gradient = diamond->brush();
+    QCOMPARE(gradient.style(), Qt::LinearGradientPattern);
+    QCOMPARE(gradient.gradient()->coordinateMode(), QGradient::ObjectBoundingMode);
+    QCOMPARE(gradient.gradient()->stops().first().second, QColor(Qt::blue));
+    canvas.undoLastAction();
+    QCOMPARE(diamond->brush().style(), Qt::CrossPattern);
+    // Refreshing the displayed colour must not reapply the dropdown.
+    panel.updateColorDisplay(Qt::yellow);
+    QCOMPARE(diamond->brush().style(), Qt::CrossPattern);
+    canvas.redoLastAction();
+    QCOMPARE(diamond->brush(), gradient);
+    canvas.setFillStyle(Qt::Dense4Pattern, false); // editing the PDF
+    QCOMPARE(canvas.currentBrush().style(), Qt::Dense4Pattern);
+    QCOMPARE(diamond->brush(), gradient);
+
+    canvas.setOpacity(80);
+    for (const auto &stop : diamond->brush().gradient()->stops())
+      QCOMPARE(stop.second.alpha(), 80);
+    canvas.undoLastAction();
+    QCOMPARE(diamond->brush(), gradient);
+  }
+
   void toolbarStyleChangesApplyToTheSelectionAndUndo() {
     Canvas canvas;
     showCanvas(canvas);

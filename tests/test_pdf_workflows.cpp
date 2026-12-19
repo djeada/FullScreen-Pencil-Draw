@@ -201,6 +201,39 @@ private slots:
     QCOMPARE(texts.first()->font().pointSize(), 40);
   }
 
+  void pdfFillStylesRespectTheShapeAndBucketColours() {
+    QTemporaryDir dir;
+    UndoRedoManager history;
+    PdfViewer viewer;
+    viewer.setUndoRedoManager(&history);
+    open(viewer, writePdf(dir, "a.pdf", {kLetter}));
+    viewer.setPenColor(Qt::red);
+    viewer.setShapeFillColor(Qt::green);
+    viewer.setFillStyle(Qt::RadialGradientPattern);
+    viewer.setToolType(ToolManager::ToolType::Rectangle);
+    drag(viewer, {200, 300}, {500, 500});
+    auto *rect = annotations<QGraphicsRectItem>(viewer).value(0);
+    QVERIFY(rect);
+    const QBrush gradient = rect->brush();
+    QCOMPARE(gradient.style(), Qt::RadialGradientPattern);
+    QCOMPARE(gradient.gradient()->stops().first().second, QColor(Qt::green));
+
+    viewer.setToolType(ToolManager::ToolType::Selection);
+    rect->setSelected(true);
+    viewer.setFillStyle(Qt::DiagCrossPattern);
+    QCOMPARE(rect->brush(), QBrush(Qt::green, Qt::DiagCrossPattern));
+    viewer.undo();
+    QCOMPARE(rect->brush(), gradient);
+    viewer.setFillStyle(Qt::ConicalGradientPattern);
+    viewer.setShapeFillColor(Qt::blue);
+    QCOMPARE(rect->brush().style(), Qt::ConicalGradientPattern);
+    QCOMPARE(rect->brush().gradient()->stops().first().second, QColor(Qt::blue));
+    viewer.setToolType(ToolManager::ToolType::Fill);
+    const QBrush bucket = viewer.currentBrush();
+    QCOMPARE(bucket.style(), Qt::ConicalGradientPattern);
+    QCOMPARE(bucket.gradient()->stops().first().second, QColor(Qt::red));
+  }
+
   void highlighterIsAsTallAsALineAndShowsAShortDrag() {
     QTemporaryDir dir;
     PdfViewer viewer;

@@ -4,6 +4,7 @@
  *        the text and fill settings.
  */
 #include "../core/document_exporter.h"
+#include "../core/fill_utils.h"
 #include "../core/item_store.h"
 #include "../core/recent_files_manager.h"
 #include "../core/scene_controller.h"
@@ -336,7 +337,8 @@ void Canvas::copyAsImage() {
 QBrush Canvas::newShapeBrush() const {
   if (!fillShapes_)
     return QBrush();
-  return QBrush(shapeFill_.isValid() ? shapeFill_ : currentPen_.color());
+  return makeFillBrush(fillBrush_.style(),
+                       shapeFill_.isValid() ? shapeFill_ : currentPen_.color());
 }
 
 void Canvas::setShapeFillColor(const QColor &color) {
@@ -373,9 +375,9 @@ void Canvas::applyShapeFill(const QColor &color) {
                        : qGray(ground.rgb()) > 140 ? QColor(Qt::black)
                                                    : QColor(Qt::white);
         } else if (style.takesFill) {
-          style.brush =
-              fillShapes_ ? QBrush(color.isValid() ? color : style.pen.color())
-                          : QBrush();
+          const QColor fill = color.isValid() ? color : style.pen.color();
+          style.brush = fillShapes_ ? makeFillBrush(fillBrush_.style(), fill)
+                                    : QBrush();
         }
       },
       labels);
