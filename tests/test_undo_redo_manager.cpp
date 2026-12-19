@@ -480,6 +480,9 @@ private slots:
 
   void testGroupUndoRestoresStackingOrder() {
     Document doc;
+    UndoRedoManager mgr;
+    mgr.addDiscardListener(
+        [&doc](const ItemId &id) { doc.store()->discardSnapshot(id); });
     Layer *layer = doc.layers.activeLayer();
     const QList<ItemId> ids = {doc.add(), doc.add(), doc.add(), doc.add()};
 
@@ -493,20 +496,36 @@ private slots:
       group->addToGroup(item);
     }
     const ItemId groupId = doc.controller.addItem(group);
-    GroupAction action(
-        groupId, members, doc.store(), {QPointF(), QPointF()},
+    mgr.push(std::make_unique<GroupAction>(
+        groupId, members, doc.store(), QList<QPointF>{QPointF(), QPointF()},
         [&](QGraphicsItem *item) {
           layer->addItem(doc.store()->idForItem(item), doc.store());
           doc.layers.updateLayerZOrder();
         },
-        [&](QGraphicsItem *item) { layer->removeItem(item); });
+        [&](QGraphicsItem *item) { layer->removeItem(item); }));
 
-    action.undo();
+    mgr.undo();
     QCOMPARE(layer->itemIds(), ids);
-    action.redo();
+    QVERIFY(!doc.store()->contains(groupId));
+    QCOMPARE(doc.store()->parkedItem(groupId), group);
+    QVERIFY(group->childItems().isEmpty());
+    mgr.redo();
     QCOMPARE(layer->itemCount(), 3);
-    action.undo();
+    QCOMPARE(doc.store()->item(groupId), group);
+    QVERIFY(!doc.store()->parkedItem(groupId));
+    QCOMPARE(group->scene(), &doc.scene);
+    mgr.undo();
     QCOMPARE(layer->itemIds(), ids);
+    QCOMPARE(doc.store()->parkedItem(groupId), group);
+
+    // A new edit invalidates redo. Only the empty group should be released.
+    mgr.push(std::make_unique<StubAction>());
+    QVERIFY(!doc.store()->parkedItem(groupId));
+    QVERIFY(!doc.store()->contains(groupId));
+    for (const ItemId &id : members) {
+      QVERIFY(doc.store()->item(id));
+      QCOMPARE(doc.store()->item(id)->scene(), &doc.scene);
+    }
   }
 
   void testUngroupUndoPutsTheGroupBackWhereItWas() {
@@ -530,8 +549,18 @@ private slots:
         },
         [&](QGraphicsItem *item) { layer->removeItem(item); });
 
+    QVERIFY(!doc.store()->contains(groupId));
+    QCOMPARE(doc.store()->parkedItem(groupId), group);
     action.undo();
     QCOMPARE(layer->itemIds(), QList<ItemId>({groupId, above}));
+    QCOMPARE(doc.store()->item(groupId), group);
+    QCOMPARE(child->parentItem(), group);
+    action.redo();
+    QVERIFY(!doc.store()->contains(groupId));
+    QCOMPARE(doc.store()->parkedItem(groupId), group);
+    QCOMPARE(doc.store()->item(childId), child);
+    QVERIFY(!child->parentItem());
+    QCOMPARE(child->scene(), &doc.scene);
   }
 };
 

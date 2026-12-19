@@ -11,7 +11,6 @@
 #include "../widgets/text_on_path_item.h"
 #include "item_store.h"
 #include "layer.h"
-#include "scene_utils.h"
 #include <QAbstractGraphicsShapeItem>
 #include <QGraphicsColorizeEffect>
 #include <QGraphicsItemGroup>
@@ -423,6 +422,9 @@ void GroupAction::undo() {
     }
   }
 
+  // Park only the empty group. Its former members are live scene items.
+  itemStore_->scheduleDelete(groupId_, true);
+
   // Back into the layers in reverse order of removal, so every recorded
   // index is valid again and the stacking order is exactly restored.
   for (int i = itemIds_.size() - 1; i >= 0; --i) {
@@ -438,7 +440,8 @@ void GroupAction::redo() {
   if (!itemStore_ || !groupId_.isValid())
     return;
 
-  auto *group = dynamic_cast<QGraphicsItemGroup *>(itemStore_->item(groupId_));
+  auto *group =
+      dynamic_cast<QGraphicsItemGroup *>(itemStore_->parkedItem(groupId_));
   if (!group)
     return;
 
@@ -474,8 +477,7 @@ void GroupAction::redo() {
     }
   }
 
-  // Add group to scene
-  addToScene(scene, group);
+  itemStore_->restoreItem(groupId_);
   group->setFlags(QGraphicsItem::ItemIsSelectable |
                   QGraphicsItem::ItemIsMovable);
   if (onAdd_) {
@@ -491,8 +493,15 @@ UngroupAction::UngroupAction(const ItemId &groupId,
     : groupId_(groupId), itemIds_(itemIds), itemStore_(store),
       groupPosition_(groupPosition), onAdd_(std::move(onAdd)),
       onRemove_(std::move(onRemove)) {
-  groupIndex_ = Layer::removedFromIndex(itemStore_ ? itemStore_->item(groupId_)
-                                                   : nullptr);
+  // The canvas has already detached the group and taken out its children.
+  // Keep the empty group as an undo snapshot so discarding history frees it.
+  if (!itemStore_)
+    return;
+  auto *group = dynamic_cast<QGraphicsItemGroup *>(itemStore_->item(groupId_));
+  if (group && !group->scene() && group->childItems().isEmpty()) {
+    groupIndex_ = Layer::removedFromIndex(group);
+    itemStore_->scheduleDelete(groupId_, true);
+  }
 }
 
 UngroupAction::~UngroupAction() = default;
@@ -501,7 +510,8 @@ void UngroupAction::undo() {
   if (!itemStore_ || !groupId_.isValid())
     return;
 
-  auto *group = dynamic_cast<QGraphicsItemGroup *>(itemStore_->item(groupId_));
+  auto *group =
+      dynamic_cast<QGraphicsItemGroup *>(itemStore_->parkedItem(groupId_));
   if (!group)
     return;
 
@@ -537,8 +547,7 @@ void UngroupAction::undo() {
     }
   }
 
-  // Add group to scene
-  addToScene(scene, group);
+  itemStore_->restoreItem(groupId_);
   group->setPos(groupPosition_);
   group->setFlags(QGraphicsItem::ItemIsSelectable |
                   QGraphicsItem::ItemIsMovable);
@@ -597,6 +606,7 @@ void UngroupAction::redo() {
       ++i;
     }
   }
+  itemStore_->scheduleDelete(groupId_, true);
 }
 
 // ReorderAction implementation
