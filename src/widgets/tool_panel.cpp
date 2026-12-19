@@ -4,15 +4,12 @@
 #include "brush_preview.h"
 #include <QAbstractSlider>
 #include <QColorDialog>
-#include <QConicalGradient>
 #include <QEvent>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
-#include <QLinearGradient>
 #include <QMenu>
 #include <QMouseEvent>
-#include <QRadialGradient>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QToolButton>
@@ -579,10 +576,14 @@ ToolPanel::ToolPanel(QWidget *parent)
   mainLayout->addWidget(fillStyleTextLabel_);
 
   fillStyleCombo_ = new QComboBox(container);
+  fillStyleCombo_->setObjectName("fillStyleCombo");
   fillStyleCombo_->addItem("Solid", static_cast<int>(Qt::SolidPattern));
-  fillStyleCombo_->addItem("Linear Gradient", -1);
-  fillStyleCombo_->addItem("Radial Gradient", -2);
-  fillStyleCombo_->addItem("Conical Gradient", -3);
+  fillStyleCombo_->addItem("Linear Gradient",
+                           static_cast<int>(Qt::LinearGradientPattern));
+  fillStyleCombo_->addItem("Radial Gradient",
+                           static_cast<int>(Qt::RadialGradientPattern));
+  fillStyleCombo_->addItem("Conical Gradient",
+                           static_cast<int>(Qt::ConicalGradientPattern));
   fillStyleCombo_->addItem("Dense", static_cast<int>(Qt::Dense4Pattern));
   fillStyleCombo_->addItem("Cross", static_cast<int>(Qt::CrossPattern));
   fillStyleCombo_->addItem("Diagonal Cross",
@@ -618,8 +619,11 @@ ToolPanel::ToolPanel(QWidget *parent)
       border: 1px solid rgba(255, 255, 255, 0.1);
     }
   )");
-  connect(fillStyleCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged),
-          this, &ToolPanel::onFillStyleChanged);
+  connect(fillStyleCombo_, QOverload<int>::of(&QComboBox::activated), this,
+          [this]() {
+            emit fillStyleSelected(static_cast<Qt::BrushStyle>(
+                fillStyleCombo_->currentData().toInt()));
+          });
   mainLayout->addWidget(fillStyleCombo_, 0, Qt::AlignHCenter);
 
   strokeStyleCombo_ = new QComboBox(container);
@@ -1071,9 +1075,6 @@ void ToolPanel::updateColorDisplay(const QColor &color) {
   if (brushPreview_) {
     brushPreview_->setBrushColor(color);
   }
-  if (fillStyleCombo_) {
-    onFillStyleChanged(fillStyleCombo_->currentIndex());
-  }
 }
 
 void ToolPanel::updateZoomDisplay(double zoom) {
@@ -1260,45 +1261,6 @@ void ToolPanel::onActionZoomOut() { emit zoomOutAction(); }
 void ToolPanel::onActionZoomReset() { emit zoomResetAction(); }
 void ToolPanel::onActionGrid() { emit toggleGridAction(); }
 void ToolPanel::onActionFilledShapes() { emit toggleFilledShapesAction(); }
-
-void ToolPanel::onFillStyleChanged(int index) {
-  if (!fillStyleCombo_)
-    return;
-
-  int data = fillStyleCombo_->currentData().toInt();
-  QBrush brush;
-
-  if (data == -1) {
-    // Linear gradient
-    QLinearGradient lg(0, 0, 1, 1);
-    lg.setCoordinateMode(QGradient::ObjectBoundingMode);
-    lg.setColorAt(0, currentColor_);
-    QColor endColor = currentColor_.lighter(180);
-    lg.setColorAt(1, endColor);
-    brush = QBrush(lg);
-  } else if (data == -2) {
-    // Radial gradient
-    QRadialGradient rg(0.5, 0.5, 0.5);
-    rg.setCoordinateMode(QGradient::ObjectBoundingMode);
-    rg.setColorAt(0, currentColor_);
-    QColor endColor = currentColor_.darker(200);
-    rg.setColorAt(1, endColor);
-    brush = QBrush(rg);
-  } else if (data == -3) {
-    // Conical gradient
-    QConicalGradient cg(0.5, 0.5, 0);
-    cg.setCoordinateMode(QGradient::ObjectBoundingMode);
-    cg.setColorAt(0, currentColor_);
-    cg.setColorAt(0.5, currentColor_.lighter(160));
-    cg.setColorAt(1, currentColor_);
-    brush = QBrush(cg);
-  } else {
-    // Solid or pattern fill
-    brush = QBrush(currentColor_, static_cast<Qt::BrushStyle>(data));
-  }
-
-  emit fillBrushSelected(brush);
-}
 
 void ToolPanel::onBrushTipChanged(int) {
   if (!brushTipCombo_)

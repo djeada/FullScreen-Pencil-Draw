@@ -2,7 +2,6 @@
 #define TOOLPANEL_H
 
 #include <QAction>
-#include <QBrush>
 #include <QCheckBox>
 #include <QColor>
 #include <QComboBox>
@@ -72,7 +71,7 @@ signals:
   void zoomResetAction();
   void toggleGridAction();
   void toggleFilledShapesAction();
-  void fillBrushSelected(const QBrush &brush);
+  void fillStyleSelected(Qt::BrushStyle style);
   void copyAction();
   void cutAction();
   void pasteAction();
@@ -152,7 +151,6 @@ private slots:
   void onActionZoomReset();
   void onActionGrid();
   void onActionFilledShapes();
-  void onFillStyleChanged(int index);
   void onBrushTipChanged(int index);
   void onOpacityChanged(int value);
 

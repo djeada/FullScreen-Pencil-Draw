@@ -1042,6 +1042,33 @@ private slots:
     QVERIFY(itemsOfType<RasterLayerItem>(canvas).isEmpty());
   }
 
+  void bucketStylesStayInsideTheClickedRegion() {
+    QTemporaryDir dir;
+    Canvas canvas;
+    show(canvas);
+    QVERIFY(canvas.openImageDocument(writePhoto(dir)));
+    const QImage before = photoPixels(canvas);
+    canvas.setFillTool();
+    canvas.setPenColor(QColor(30, 60, 90));
+    canvas.setFillStyle(Qt::LinearGradientPattern);
+    QTest::mouseClick(canvas.viewport(), Qt::LeftButton, Qt::NoModifier,
+                      canvas.mapFromScene(QPointF(90, 90)));
+    const QImage after = photoPixels(canvas);
+    // The full ramp fits into the red square, away from the image origin.
+    QVERIFY(after.pixelColor(145, 145).blue() -
+                after.pixelColor(55, 55).blue() > 50);
+    QCOMPARE(after.pixelColor(49, 90), QColor(Qt::white));
+    canvas.undoLastAction();
+    QCOMPARE(photoPixels(canvas), before);
+
+    canvas.setFillStyle(Qt::Dense4Pattern);
+    QTest::mouseClick(canvas.viewport(), Qt::LeftButton, Qt::NoModifier,
+                      canvas.mapFromScene(QPointF(20, 20)));
+    const QImage pattern = photoPixels(canvas);
+    QVERIFY(pattern.pixelColor(20, 20) != pattern.pixelColor(21, 20));
+    QCOMPARE(pattern.pixelColor(90, 90), QColor(Qt::red));
+  }
+
   void theWholePictureCanBeTurnedAndMirrored() {
     QTemporaryDir dir;
     Canvas canvas;

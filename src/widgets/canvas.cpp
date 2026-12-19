@@ -1959,29 +1959,27 @@ void Canvas::setPanTool() {
   isPanning_ = false;
 }
 
+// New colour for every painted part; translucency is kept unless the picked
+// colour is itself translucent.
+static auto recolor(const QColor &color) {
+  return [color](auto &style) {
+    if (style.text.isValid())
+      style.text = keepAlpha(color, style.text);
+    style.pen.setColor(keepAlpha(color, style.pen.color()));
+    if (style.brush.style() != Qt::NoBrush)
+      style.brush = makeFillBrush(style.brush.style(),
+                                  keepAlpha(color, fillBaseColor(style.brush)));
+  };
+}
+
 void Canvas::setPenColor(const QColor &color) {
   QColor newColor = color;
   newColor.setAlpha(currentOpacity_);
   currentPen_.setColor(newColor);
-  if (fillBrush_.style() == Qt::SolidPattern) {
-    fillBrush_.setColor(newColor);
-  }
+  fillBrush_ = makeFillBrush(fillBrush_.style(), newColor);
   if (isSelectionTool()) {
     // Only the hue: the opacity control owns translucency.
-    QColor picked = color;
-    picked.setAlpha(255);
-    restyleSelection(QString(), [picked](Style &style) {
-      auto withHue = [&picked](const QColor &previous) {
-        QColor result = picked;
-        result.setAlpha(previous.alpha());
-        return result;
-      };
-      if (style.text.isValid())
-        style.text = withHue(style.text);
-      style.pen.setColor(withHue(style.pen.color()));
-      if (style.brush.style() != Qt::NoBrush)
-        style.brush.setColor(withHue(style.brush.color()));
-    });
+    restyleSelection(QString(), recolor(QColor(color.rgb())));
   }
   emit colorChanged(color);
 }
@@ -1991,6 +1989,7 @@ void Canvas::setOpacity(int opacity) {
   QColor color = currentPen_.color();
   color.setAlpha(currentOpacity_);
   currentPen_.setColor(color);
+  setFillOpacity(fillBrush_, currentOpacity_);
   if (isSelectionTool()) {
     const int alpha = currentOpacity_;
     restyleSelection(QStringLiteral("opacity"), [alpha](Style &style) {
@@ -2006,7 +2005,7 @@ void Canvas::setOpacity(int opacity) {
         style.text = faded(style.text);
       style.pen.setColor(faded(style.pen.color()));
       if (style.brush.style() != Qt::NoBrush)
-        style.brush.setColor(faded(style.brush.color()));
+        setFillOpacity(style.brush, alpha);
       // A highlighter must stay see-through.
       if (style.highlighter)
         style.pen.setColor(makeHighlighterPen(style.pen).color());
@@ -2305,8 +2304,19 @@ void Canvas::toggleFilledShapes() {
   fillShapes_ = !fillShapes_;
   emit filledShapesChanged(fillShapes_);
   // Shapes that are selected change too.
-  if (currentShape_ == Selection)
+  if (isSelectionTool())
     applyShapeFill(shapeFill_);
+}
+
+void Canvas::setFillStyle(Qt::BrushStyle style, bool applyToSelection) {
+  setFillBrush(makeFillBrush(style, currentPen_.color()));
+  // Change only the style. Each filled shape keeps its own colour, even
+  // when the current drawing settings are different.
+  if (applyToSelection && isSelectionTool())
+    restyleSelection(QString(), [style](Style &part) {
+      if (part.takesFill && part.brush.style() != Qt::NoBrush)
+        part.brush = makeFillBrush(style, fillBaseColor(part.brush));
+    });
 }
 
 void Canvas::setFillBrush(const QBrush &brush) {
@@ -3774,8 +3784,9 @@ void Canvas::createTextItem(const QPointF &pos, QGraphicsItem *shape) {
   if (auto *filled = dynamic_cast<QAbstractGraphicsShapeItem *>(shape)) {
     // On a filled shape the text has to stand out from the fill.
     const QBrush brush = filled->brush();
-    if (brush.style() != Qt::NoBrush && brush.color().alpha() > 96)
-      color = qGray(brush.color().rgb()) > 140 ? Qt::black : Qt::white;
+    const QColor ground = fillBaseColor(brush);
+    if (brush.style() != Qt::NoBrush && ground.alpha() > 96)
+      color = qGray(ground.rgb()) > 140 ? Qt::black : Qt::white;
   }
   textItem->setTextColor(color);
   textItem->setPos(pos);
@@ -8425,18 +8436,6 @@ void Canvas::restyleSelection(
   }
   updateTransformHandles();
   emit canvasModified();
-}
-
-// New colour for every painted part; translucency is kept unless the picked
-// colour is itself translucent.
-static auto recolor(const QColor &color) {
-  return [color](auto &style) {
-    if (style.text.isValid())
-      style.text = keepAlpha(color, style.text);
-    style.pen.setColor(keepAlpha(color, style.pen.color()));
-    if (style.brush.style() != Qt::NoBrush)
-      style.brush.setColor(keepAlpha(color, style.brush.color()));
-  };
 }
 
 void Canvas::changeColorOfSelectedItems() {
