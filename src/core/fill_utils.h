@@ -16,6 +16,15 @@
 class Action;
 class ItemStore;
 
+/// Build a toolbar fill in the colour of the target shape or bucket.
+QBrush makeFillBrush(Qt::BrushStyle style, const QColor &color);
+
+/// Gradients store their colours in stops, separate from QBrush::color().
+QColor fillBaseColor(const QBrush &brush);
+
+/// Change opacity without replacing a saved gradient's colours or geometry.
+void setFillOpacity(QBrush &brush, int alpha);
+
 /**
  * @brief Fill the first supported item at a scene point.
  *
@@ -24,7 +33,7 @@ class ItemStore;
  * grouped content are updated consistently.
  *
  * For shape items the full brush (solid, gradient, or pattern) is applied.
- * For non-shape items (text, lines, pixmaps) the brush's color() is used.
+ * For non-shape items (text, lines, pixmaps) the base colour is used.
  *
  * @param scene Scene to query.
  * @param point Scene point to fill at.

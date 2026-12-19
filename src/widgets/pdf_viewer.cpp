@@ -7,6 +7,7 @@
 #ifdef HAVE_QT_PDF
 
 #include "../core/app_constants.h"
+#include "../core/fill_utils.h"
 #include "../core/item_store.h"
 #include "../tools/tool.h"
 #include "../tools/tool_manager.h"
@@ -707,13 +708,13 @@ void PdfViewer::setPenColor(const QColor &color) {
       return result;
     };
     // A fill colour of its own is kept; one that follows the line, follows.
-    const bool fillFollows =
-        style.brush.color().rgb() == style.pen.color().rgb();
+    const QColor fill = fillBaseColor(style.brush);
+    const bool fillFollows = fill.rgb() == style.pen.color().rgb();
     if (style.text.isValid())
       style.text = hue(style.text);
     style.pen.setColor(hue(style.pen.color()));
     if (style.brush.style() != Qt::NoBrush && fillFollows)
-      style.brush.setColor(hue(style.brush.color()));
+      style.brush = makeFillBrush(style.brush.style(), hue(fill));
   });
 }
 
@@ -724,16 +725,17 @@ void PdfViewer::setOpacity(int opacity) {
   currentPen_.setColor(penColor);
   const int alpha = currentOpacity_;
   restyleSelection(QStringLiteral("opacity"), [alpha](Style &style) {
-    auto faded = [alpha, &style](QColor c) {
-      // A highlighter must stay see-through.
-      c.setAlpha(style.highlighter ? qMin(alpha, 96) : alpha);
+    // A highlighter must stay see-through.
+    const int opacity = style.highlighter ? qMin(alpha, 96) : alpha;
+    auto faded = [opacity](QColor c) {
+      c.setAlpha(opacity);
       return c;
     };
     if (style.text.isValid())
       style.text = faded(style.text);
     style.pen.setColor(faded(style.pen.color()));
     if (style.brush.style() != Qt::NoBrush)
-      style.brush.setColor(faded(style.brush.color()));
+      setFillOpacity(style.brush, opacity);
   });
 }
 
@@ -877,26 +879,22 @@ void PdfViewer::setFilledShapes(bool filled) {
   if (fillShapes_ == filled)
     return;
   fillShapes_ = filled;
-  // Shapes that are selected change too.
-  restyleSelection(QString(), [this](Style &style) {
-    if (style.fillable)
-      style.brush =
-          fillShapes_
-              ? QBrush(shapeFill_.isValid() ? shapeFill_ : style.pen.color())
-              : QBrush();
-  });
+  applyShapeFill();
 }
 
 void PdfViewer::setShapeFillColor(const QColor &color) {
   shapeFill_ = color;
   if (color.isValid())
     fillShapes_ = true; // picking a fill colour means "fill them"
+  applyShapeFill();
+}
+
+void PdfViewer::applyShapeFill() {
   restyleSelection(QString(), [this](Style &style) {
-    if (!style.fillable || (!fillShapes_ && style.brush.style() == Qt::NoBrush))
+    if (!style.fillable)
       return;
-    style.brush = fillShapes_ ? QBrush(shapeFill_.isValid() ? shapeFill_
-                                                            : style.pen.color())
-                              : QBrush();
+    const QColor fill = shapeFill_.isValid() ? shapeFill_ : style.pen.color();
+    style.brush = fillShapes_ ? makeFillBrush(fillStyle_, fill) : QBrush();
   });
 }
 
@@ -942,20 +940,23 @@ void PdfViewer::setTextSize(int pointSize) {
   updateTransformHandles();
 }
 
-void PdfViewer::setFillBrush(const QBrush &brush) { fillBrush_ = brush; }
+void PdfViewer::setFillStyle(Qt::BrushStyle style, bool applyToSelection) {
+  fillStyle_ = style;
+  if (!applyToSelection)
+    return;
+  restyleSelection(QString(), [style](Style &part) {
+    if (part.fillable && part.brush.style() != Qt::NoBrush)
+      part.brush = makeFillBrush(style, fillBaseColor(part.brush));
+  });
+}
 
 QBrush PdfViewer::currentBrush() const {
-  if (toolManager_ &&
-      toolManager_->activeToolType() == ToolManager::ToolType::Fill) {
-    // The fill tool pours the line colour in the chosen style, as on the
-    // canvas.
-    if (fillBrush_.gradient())
-      return fillBrush_;
-    return QBrush(currentPen_.color(), fillBrush_.style() == Qt::NoBrush
-                                           ? Qt::SolidPattern
-                                           : fillBrush_.style());
-  }
-  return QBrush(shapeFill_.isValid() ? shapeFill_ : currentPen_.color());
+  // The bucket always uses the line colour, even with a separate shape fill.
+  const bool bucket = toolManager_ && toolManager_->activeToolType() ==
+                                         ToolManager::ToolType::Fill;
+  const QColor fill =
+      !bucket && shapeFill_.isValid() ? shapeFill_ : currentPen_.color();
+  return makeFillBrush(fillStyle_, fill);
 }
 
 void PdfViewer::setDarkMode(bool enabled) {

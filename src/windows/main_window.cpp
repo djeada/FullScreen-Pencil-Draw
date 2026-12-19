@@ -39,7 +39,6 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QShortcut>
-#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStatusBar>
@@ -941,8 +940,6 @@ void MainWindow::setupConnections() {
             &PdfViewer::setShapeFillColor);
     connect(_toolPanel, &ToolPanel::strokeStyleSelected, _pdfViewer,
             &PdfViewer::setStrokeStyle);
-    connect(_toolPanel, &ToolPanel::fillBrushSelected, _pdfViewer,
-            &PdfViewer::setFillBrush);
     // Connect brush size and opacity changes to PDF viewer
     connect(_canvas, &Canvas::brushSizeChanged, _pdfViewer,
             &PdfViewer::setPenWidth);
@@ -1025,8 +1022,16 @@ void MainWindow::setupConnections() {
           &Canvas::toggleGrid);
   connect(_toolPanel, &ToolPanel::toggleFilledShapesAction, _canvas,
           &Canvas::toggleFilledShapes);
-  connect(_toolPanel, &ToolPanel::fillBrushSelected, _canvas,
-          &Canvas::setFillBrush);
+  // Both surfaces share a drawing default. Only restyle the active selection.
+  connect(_toolPanel, &ToolPanel::fillStyleSelected, this,
+          [this](Qt::BrushStyle style) {
+            const bool pdf = pdfIsActive();
+            _canvas->setFillStyle(style, !pdf);
+#ifdef HAVE_QT_PDF
+            if (_pdfViewer)
+              _pdfViewer->setFillStyle(style, pdf);
+#endif
+          });
 
   // Pressure sensitivity
   connect(_toolPanel, &ToolPanel::pressureSensitivityToggled, _canvas,
@@ -2218,8 +2223,6 @@ void MainWindow::syncColorDisplay() {
       _pdfViewer->hasPdf())
     color = _pdfViewer->penColor();
 #endif
-  // Only showing it: the panel must not send a new fill brush to the canvas.
-  const QSignalBlocker quiet(_toolPanel);
   _toolPanel->updateColorDisplay(QColor(color.rgb()));
 }
 

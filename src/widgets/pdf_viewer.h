@@ -235,8 +235,8 @@ public:
   void setShapeFillColor(const QColor &color);
   /// Solid, dashed or dotted outlines for shapes, lines and arrows.
   void setStrokeStyle(Qt::PenStyle style);
-  /// Pattern or gradient used by the fill tool.
-  void setFillBrush(const QBrush &brush);
+  /// Pattern or gradient used by shapes and the fill tool.
+  void setFillStyle(Qt::BrushStyle style, bool applyToSelection = true);
   QBrush currentBrush() const override;
 
   /**
@@ -649,6 +649,7 @@ private:
                            Qt::KeyboardModifiers modifiers) const;
   bool nudgeSelection(const QKeyEvent *event);
   void recordTextEdit(const ItemId &id);
+  void applyShapeFill();
   /// Undoably change the look of the selected annotations. Quick repeats of
   /// the same non-empty @p kind (slider drags) form one undo step.
   struct Style;
@@ -693,7 +694,7 @@ private:
   struct ShapeState;
   QList<ShapeState> resizeStart_;
   QColor shapeFill_;
-  QBrush fillBrush_{Qt::white};
+  Qt::BrushStyle fillStyle_ = Qt::SolidPattern;
   QHash<int, int> textRotation_; ///< per page, see textRotation()
   bool editorGesture_ = false;   ///< mouse gesture inside an inline editor
   int wheelZoomAccum_ = 0;       ///< Ctrl+wheel delta not yet zoomed
