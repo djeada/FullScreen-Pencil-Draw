@@ -61,8 +61,15 @@ public:
 
   static constexpr std::size_t kBaseActionCost = 256;
 
+  /// Made by an AI assistant, which may take back its own steps only.
+  bool isByAssistant() const { return byAssistant_; }
+  void setByAssistant(bool byAssistant) { byAssistant_ = byAssistant; }
+
   /// Rough heap size of an item tree (pixmap pixels, path elements).
   static std::size_t estimateItemBytes(const QGraphicsItem *item);
+
+private:
+  bool byAssistant_ = false;
 };
 
 /**

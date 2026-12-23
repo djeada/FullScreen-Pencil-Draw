@@ -30,4 +30,8 @@
         <file alias="mermaid.min.js">mermaid/mermaid.min.js</file>
         <file alias="mermaid.html">mermaid.html</file>
     </qresource>
+    <!-- What AI assistants can do (src/mcp) -->
+    <qresource prefix="/mcp">
+        <file alias="tools.json">mcp_tools.json</file>
+    </qresource>
 </RCC>

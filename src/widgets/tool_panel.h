@@ -24,6 +24,7 @@ public:
   void updateZoomDisplay(double zoom);
   void updateOpacityDisplay(int opacity);
   void updateFilledShapesDisplay(bool filled);
+  void updateRoundedCornersDisplay(bool rounded);
   void updateGridDisplay(bool visible);
   void setActiveTool(const QString &toolName);
   QString activeTool() const { return activeTool_; }
@@ -71,6 +72,7 @@ signals:
   void zoomResetAction();
   void toggleGridAction();
   void toggleFilledShapesAction();
+  void toggleRoundedCornersAction();
   void fillStyleSelected(Qt::BrushStyle style);
   void copyAction();
   void cutAction();
@@ -117,7 +119,25 @@ private:
   QAction *actionZoomReset;
   QAction *actionGrid;
   QAction *actionFilledShapes;
+  QAction *actionRoundedCorners = nullptr;
 
+public:
+  /// The drawing tools, for the command palette.
+  QList<QAction *> toolActions() const {
+    return {actionSelection, actionLassoSelection,
+            actionArea,      actionFreeArea,
+            actionPen,       actionHighlighter,
+            actionEraser,    actionPixelEraser,
+            actionText,      actionMermaid,
+            actionRectangle, actionDiamond,
+            actionCircle,    actionLine,
+            actionArrow,     actionCurvedArrow,
+            actionBezier,    actionTextOnPath,
+            actionFill,      actionColorSelect,
+            actionWire,      actionPan};
+  }
+
+private:
   QLabel *brushSizeLabel;
   QLabel *colorPreview;
   QLabel *zoomLabel;

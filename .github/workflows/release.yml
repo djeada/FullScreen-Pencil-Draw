@@ -206,7 +206,7 @@ jobs:
           fi
           cd dist
           export APPIMAGE_EXTRACT_AND_RUN=1
-          ./linuxdeployqt.AppImage AppDir/FullScreen-Pencil-Draw.desktop -qmake="$QMAKE_BIN" -appimage -verbose=2
+          ./linuxdeployqt.AppImage AppDir/FullScreen-Pencil-Draw.desktop -qmake="$QMAKE_BIN" -extra-plugins=platforms/libqoffscreen.so -appimage -verbose=2
           APPIMAGE_NAME="$(ls -1 *.AppImage | grep -v '^linuxdeployqt' | head -n 1)"
           mv "$APPIMAGE_NAME" "FullScreen-Pencil-Draw-${RUNNER_OS}.AppImage"
           echo "ASSET=dist/FullScreen-Pencil-Draw-${RUNNER_OS}.AppImage" >> $GITHUB_ENV

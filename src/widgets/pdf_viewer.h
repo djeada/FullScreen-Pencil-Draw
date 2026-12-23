@@ -32,7 +32,7 @@
 #include <QPdfSearchModel>
 #include <functional>
 
-class PdfSearchBar;
+class SearchBar;
 class QTimer;
 class TransformHandleItem;
 
@@ -244,6 +244,7 @@ public:
    * @param filled Whether shapes should be filled
    */
   void setFilledShapes(bool filled);
+  void setRoundedCorners(bool rounded);
 
   /**
    * @brief Check if filled shapes mode is enabled (SceneRenderer interface)
@@ -758,7 +759,7 @@ private:
   void updateSearchHighlights();
 
   QPdfSearchModel *searchModel_;
-  PdfSearchBar *searchBar_;
+  SearchBar *searchBar_;
   int currentMatchIndex_;
   int totalMatchCount_;
   QTimer *searchTimer_ = nullptr;

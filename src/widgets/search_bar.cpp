@@ -1,10 +1,8 @@
 /**
- * @file pdf_search_bar.cpp
- * @brief Implementation of floating search bar for PDF text search.
+ * @file search_bar.cpp
+ * @brief Implementation of floating search bar for text search.
  */
-#include "pdf_search_bar.h"
-
-#ifdef HAVE_QT_PDF
+#include "search_bar.h"
 
 #include <QHBoxLayout>
 #include <QKeyEvent>
@@ -12,7 +10,8 @@
 #include <QLineEdit>
 #include <QPushButton>
 
-PdfSearchBar::PdfSearchBar(QWidget *parent) : QFrame(parent) {
+SearchBar::SearchBar(const QString &placeholder, QWidget *parent)
+    : QFrame(parent) {
   setFrameStyle(QFrame::StyledPanel | QFrame::Raised);
   setAutoFillBackground(true);
   setFixedHeight(40);
@@ -23,7 +22,7 @@ PdfSearchBar::PdfSearchBar(QWidget *parent) : QFrame(parent) {
   hide();
 
   setStyleSheet(R"(
-    PdfSearchBar {
+    SearchBar {
       background-color: #1e1e24;
       border: 1px solid rgba(255, 255, 255, 0.15);
       border-radius: 8px;
@@ -36,7 +35,7 @@ PdfSearchBar::PdfSearchBar(QWidget *parent) : QFrame(parent) {
 
   // Search input
   searchInput_ = new QLineEdit(this);
-  searchInput_->setPlaceholderText("Find in PDF…");
+  searchInput_->setPlaceholderText(placeholder);
   searchInput_->setClearButtonEnabled(true);
   searchInput_->setMinimumWidth(100);
   searchInput_->setStyleSheet(R"(
@@ -129,14 +128,13 @@ PdfSearchBar::PdfSearchBar(QWidget *parent) : QFrame(parent) {
 
   // Connections
   connect(searchInput_, &QLineEdit::textChanged, this,
-          &PdfSearchBar::searchTextChanged);
-  connect(prevButton_, &QPushButton::clicked, this,
-          &PdfSearchBar::findPrevious);
-  connect(nextButton_, &QPushButton::clicked, this, &PdfSearchBar::findNext);
-  connect(closeButton_, &QPushButton::clicked, this, &PdfSearchBar::deactivate);
+          &SearchBar::searchTextChanged);
+  connect(prevButton_, &QPushButton::clicked, this, &SearchBar::findPrevious);
+  connect(nextButton_, &QPushButton::clicked, this, &SearchBar::findNext);
+  connect(closeButton_, &QPushButton::clicked, this, &SearchBar::deactivate);
 }
 
-void PdfSearchBar::activate() {
+void SearchBar::activate() {
   positionInParent();
   show();
   raise();
@@ -144,7 +142,7 @@ void PdfSearchBar::activate() {
   searchInput_->selectAll();
 }
 
-void PdfSearchBar::deactivate() {
+void SearchBar::deactivate() {
   hide();
   searchInput_->clear();
   matchLabel_->clear();
@@ -153,7 +151,7 @@ void PdfSearchBar::deactivate() {
   emit closed();
 }
 
-void PdfSearchBar::setMatchInfo(int current, int total, bool searching) {
+void SearchBar::setMatchInfo(int current, int total, bool searching) {
   if (total == 0) {
     if (searchInput_->text().isEmpty()) {
       matchLabel_->clear();
@@ -190,9 +188,9 @@ void PdfSearchBar::setMatchInfo(int current, int total, bool searching) {
   }
 }
 
-QString PdfSearchBar::searchText() const { return searchInput_->text(); }
+QString SearchBar::searchText() const { return searchInput_->text(); }
 
-bool PdfSearchBar::eventFilter(QObject *obj, QEvent *event) {
+bool SearchBar::eventFilter(QObject *obj, QEvent *event) {
   if (obj == searchInput_ && event->type() == QEvent::KeyPress) {
     auto *keyEvent = static_cast<QKeyEvent *>(event);
     if (keyEvent->key() == Qt::Key_Escape) {
@@ -211,7 +209,7 @@ bool PdfSearchBar::eventFilter(QObject *obj, QEvent *event) {
   return QFrame::eventFilter(obj, event);
 }
 
-void PdfSearchBar::positionInParent() {
+void SearchBar::positionInParent() {
   if (!parentWidget()) {
     return;
   }
@@ -224,5 +222,3 @@ void PdfSearchBar::positionInParent() {
   // Top-right corner with margin, clamped to stay inside the parent.
   move(qMax(0, pw - w - 10), 10);
 }
-
-#endif // HAVE_QT_PDF

@@ -4,6 +4,8 @@
  *        trips of mixed vector/raster documents, atomic saves, crash
  *        recovery snapshots and format-aware export.
  */
+#include "../src/core/app_constants.h"
+#include "../src/core/box_item.h"
 #include "../src/core/document_exporter.h"
 #include "../src/core/item_store.h"
 #include "../src/core/layer.h"
@@ -283,6 +285,41 @@ private slots:
     const QString thirdPath = dir.filePath("third.fspd");
     QVERIFY(save(third, thirdPath));
     QCOMPARE(readFile(thirdPath), readFile(again));
+  }
+
+  void roundedCornersAndCurvesRoundTrip() {
+    QTemporaryDir dir;
+    Doc original;
+    auto *box = new BoxItem(QRectF(10, 10, 120, 60));
+    box->setCornerRadius(BoxItem::kRounded);
+    original.add(box);
+    original.add(new BoxItem(QRectF(10, 100, 120, 60))); // square ones too
+    auto *inner = new BoxItem(QRectF(200, 10, 80, 60));
+    inner->setCornerRadius(9);
+    auto *group = new QGraphicsItemGroup();
+    group->addToGroup(inner);
+    original.add(group);
+    QPainterPath way(QPointF(10, 200));
+    way.cubicTo(60, 150, 120, 250, 200, 200);
+    auto *curve = new QGraphicsPathItem(way);
+    curve->setData(AppConstants::CurveDataKey, true);
+    original.add(curve);
+
+    const QString path = dir.filePath("corners.fspd");
+    ProjectSerializer::SaveStatus status;
+    QVERIFY2(save(original, path, &status), qPrintable(status.message));
+    Doc reopened;
+    QVERIFY(load(reopened, path));
+    QList<qreal> radii;
+    const QList<QGraphicsItem *> items = reopened.scene.items();
+    for (const QGraphicsItem *item : items)
+      if (dynamic_cast<const QGraphicsRectItem *>(item))
+        radii.append(BoxItem::radiusOf(item));
+    std::sort(radii.begin(), radii.end());
+    QCOMPARE(radii, (QList<qreal>{0, 9, BoxItem::kRounded}));
+    auto *read = itemsOfType<QGraphicsPathItem>(reopened).value(0);
+    QVERIFY(read && read->data(AppConstants::CurveDataKey).toBool());
+    QVERIFY(maxDifference(renderDoc(original), renderDoc(reopened)) <= 2);
   }
 
   void baseImageRoundTrips() {

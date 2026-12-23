@@ -76,6 +76,18 @@ Connector asConnector(QGraphicsItem *item);
 QLineF sceneLine(const Connector &connector);
 void setSceneLine(const Connector &connector, const QLineF &line);
 
+/// The shapes @p item (a line or arrow) starts and finishes on; null for an
+/// end that is free.
+struct Ends {
+  QGraphicsItem *from = nullptr;
+  QGraphicsItem *to = nullptr;
+};
+Ends endsOf(QGraphicsItem *item, const QList<QGraphicsItem *> &items);
+
+/// The room the words of a text item really take up (its bounding box has a
+/// margin, wider on one side); the bounding box of anything else.
+QRectF wordsRect(const QGraphicsItem *item);
+
 /// The label of @p item, be it a shape, a line or an arrow.
 QGraphicsItem *labelFor(QGraphicsItem *item,
                         const QList<QGraphicsItem *> &items);
@@ -85,6 +97,10 @@ QGraphicsItem *lineLabel(const Connector &connector,
                          const QList<QGraphicsItem *> &items);
 /// Put @p label just above the middle of the line.
 void placeLineLabel(QGraphicsItem *label, const Connector &connector);
+/// The same, but where it covers none of @p items if there is such a place:
+/// a little further along the line, or on its other side.
+void placeLineLabel(QGraphicsItem *label, const Connector &connector,
+                    const QList<QGraphicsItem *> &items);
 /// How wide text inside @p shape may run before it wraps.
 qreal labelRoom(const QGraphicsItem *shape);
 

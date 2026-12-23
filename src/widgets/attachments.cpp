@@ -5,6 +5,7 @@
 #include "attachments.h"
 #include "../core/action.h"
 #include "../core/app_constants.h"
+#include "../core/box_item.h"
 #include "../core/item_store.h"
 #include "architecture_elements.h"
 #include "latex_text_item.h"
@@ -227,6 +228,9 @@ void addOutline(QList<QPainterPath> *list, const Grip &grip) {
 } // namespace
 
 namespace {
+/// How far from a line its words may be. (Older versions left more room.)
+constexpr qreal kLabelReach = 26;
+
 /// Upward normal of the line, or rightward for an upright one.
 QPointF upwards(const QLineF &line) {
   const qreal length = line.length();
@@ -238,9 +242,20 @@ QPointF upwards(const QLineF &line) {
   return n;
 }
 
+bool crosses(const QLineF &line, const QRectF &box) {
+  if (box.contains(line.p1()) || box.contains(line.p2()))
+    return true;
+  const QLineF diagonals[] = {{box.topLeft(), box.bottomRight()},
+                              {box.topRight(), box.bottomLeft()}};
+  for (const QLineF &diagonal : diagonals)
+    if (line.intersects(diagonal, nullptr) == QLineF::BoundedIntersection)
+      return true;
+  return false;
+}
+
 /// How far the label's box reaches from its middle along @p direction.
 qreal reachOf(const QGraphicsItem *label, const QPointF &direction) {
-  const QRectF box = label->sceneBoundingRect();
+  const QRectF box = wordsRect(label);
   return (qAbs(direction.x()) * box.width() +
           qAbs(direction.y()) * box.height()) /
          2;
@@ -266,6 +281,12 @@ QPointF carried(const QGraphicsItem *label, const QLineF &before,
 }
 } // namespace
 
+QRectF wordsRect(const QGraphicsItem *item) {
+  if (const auto *text = dynamic_cast<const LatexTextItem *>(item))
+    return text->mapRectToScene(text->visibleRect());
+  return item->sceneBoundingRect();
+}
+
 QGraphicsItem *lineLabel(const Connector &connector,
                          const QList<QGraphicsItem *> &items) {
   if (!connector)
@@ -286,7 +307,8 @@ QGraphicsItem *lineLabel(const Connector &connector,
         !item->data(AppConstants::LineLabelDataKey).toBool())
       continue;
     const QPointF d = middle(item) - middleOfLine;
-    if (qAbs(QPointF::dotProduct(d, across)) > reachOf(item, across) + 14 ||
+    if (qAbs(QPointF::dotProduct(d, across)) >
+            reachOf(item, across) + kLabelReach ||
         qAbs(QPointF::dotProduct(d, along)) > qMax(20.0, length * 0.25))
       continue;
     const qreal distance = QLineF(QPointF(), d).length();
@@ -311,6 +333,51 @@ void placeLineLabel(QGraphicsItem *label, const Connector &connector) {
   const QPointF n = upwards(sceneLine(connector));
   const QPointF spot = lineMiddle(connector) + n * (reachOf(label, n) + 3);
   label->setPos(label->pos() + spot - middle(label));
+}
+
+void placeLineLabel(QGraphicsItem *label, const Connector &connector,
+                    const QList<QGraphicsItem *> &items) {
+  if (!label || !connector)
+    return;
+  QList<QRectF> boxes; // shapes and texts
+  QList<QLineF> lines;
+  for (QGraphicsItem *item : items) {
+    if (!item || item == label || !item->isVisible())
+      continue;
+    if (const Connector other = asConnector(item)) {
+      if (other.line != connector.line)
+        lines.append(sceneLine(other));
+    } else if (isShape(item))
+      boxes.append(outline(item).boundingRect());
+    else if (isLabel(item) &&
+             item->data(AppConstants::LineLabelDataKey).toBool())
+      boxes.append(wordsRect(item));
+  }
+  const QLineF line = sceneLine(connector);
+  if (line.length() < 1e-6)
+    return;
+  const QPointF along((line.p2() - line.p1()) / line.length());
+  const QPointF n = upwards(line);
+  const qreal step = qMax(20.0, line.length() * 0.25) / 4;
+  const QPointF from = label->pos() + lineMiddle(connector) - middle(label);
+  QPointF best = label->pos();
+  qreal least = std::numeric_limits<qreal>::max();
+  for (const int side : {1, -1})
+    for (const int slide : {0, 1, -1, 2, -2, 3, -3}) {
+      label->setPos(from + along * (slide * step) +
+                    n * (side * (reachOf(label, n) + 3)));
+      const QRectF taken = wordsRect(label).adjusted(2, 2, -2, -2);
+      qreal cost = qAbs(slide) + (side < 0 ? 1.5 : 0);
+      for (const QRectF &box : std::as_const(boxes))
+        cost += taken.intersects(box) ? 100 : 0;
+      for (const QLineF &other : std::as_const(lines))
+        cost += crosses(other, taken) ? 30 : 0;
+      if (cost < least) {
+        least = cost;
+        best = label->pos();
+      }
+    }
+  label->setPos(best);
 }
 
 qreal labelRoom(const QGraphicsItem *shape) {
@@ -345,7 +412,7 @@ bool isLabel(const QGraphicsItem *item) {
 QPainterPath outline(const QGraphicsItem *shape) {
   QPainterPath path;
   if (const auto *rect = dynamic_cast<const QGraphicsRectItem *>(shape)) {
-    path.addRect(rect->rect());
+    path = BoxItem::outlineOf(rect);
   } else if (const auto *ellipse =
                  dynamic_cast<const QGraphicsEllipseItem *>(shape)) {
     path.addEllipse(ellipse->rect());
@@ -495,6 +562,16 @@ QLineF moveEnd(const QLineF &before, bool tip, const QPointF &point,
   }
   addOutline(attachedTo, moved);
   return tip ? routed(line, kept, moved) : routed(line, moved, kept);
+}
+
+Ends endsOf(QGraphicsItem *item, const QList<QGraphicsItem *> &items) {
+  Ends ends;
+  if (const Connector connector = asConnector(item)) {
+    QList<QGraphicsItem *> shapes;
+    collectShapes(items, shapes);
+    endShapes(shapes, sceneLine(connector), kReach, ends.from, ends.to);
+  }
+  return ends;
 }
 
 QGraphicsItem *labelOf(const QGraphicsItem *shape,

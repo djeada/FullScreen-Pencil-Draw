@@ -2,7 +2,9 @@
  * @file canvas_diagram.cpp
  * @brief Canvas: what makes boxes and arrows behave like a diagram.
  */
+#include "../core/diagram_layout.h"
 #include "../core/item_store.h"
+#include "../core/transform_action.h"
 #include "architecture_elements.h"
 #include "attachments.h"
 #include "canvas.h"
@@ -238,4 +240,144 @@ void Canvas::editShapeLabel(QGraphicsItem *shape) {
   }
   if (activeLayerAcceptsNewItems())
     createTextItem(Attachments::outline(shape).boundingRect().center(), shape);
+}
+
+// ---------------------------------------------------------------------------
+// Tidy Diagram
+// ---------------------------------------------------------------------------
+
+bool Canvas::tidyDiagram(std::optional<DiagramLayout::Direction> direction) {
+  ItemStore *store = itemStore();
+  if (!scene_ || !store || hasDragInProgress())
+    return false;
+  finishInlineEditing();
+  const QList<QGraphicsItem *> all = documentItems();
+
+  // Two or more selected shapes, or else everything arrows lead to.
+  QList<QGraphicsItem *> chosen;
+  for (QGraphicsItem *item : scene_->selectedItems())
+    if (Attachments::isShape(item) && !isItemLocked(item))
+      chosen.append(item);
+  const bool selectionOnly = chosen.size() > 1;
+
+  struct Joined {
+    QGraphicsItem *arrow, *from, *to;
+    QSizeF label;
+  };
+  QList<Joined> joined;
+  for (QGraphicsItem *item : all) {
+    if (!item->isVisible())
+      continue;
+    const Attachments::Ends ends = Attachments::endsOf(item, all);
+    // What is inside a group stays where the group puts it.
+    if (!ends.from || !ends.to || ends.from->parentItem() ||
+        ends.to->parentItem() || isItemLocked(ends.from) ||
+        isItemLocked(ends.to))
+      continue;
+    if (selectionOnly &&
+        !(chosen.contains(ends.from) && chosen.contains(ends.to)))
+      continue;
+    const QGraphicsItem *label =
+        Attachments::lineLabel(Attachments::asConnector(item), all);
+    joined.append({item, ends.from, ends.to,
+                   label ? Attachments::wordsRect(label).size() : QSizeF()});
+  }
+  if (joined.isEmpty()) {
+    emit statusMessage(selectionOnly
+                           ? tr("No arrows join the selected shapes")
+                           : tr("Join shapes with arrows to tidy them up"));
+    return false;
+  }
+
+  QList<QGraphicsItem *> shapes;
+  for (const Joined &join : std::as_const(joined))
+    for (QGraphicsItem *end : {join.from, join.to})
+      if (!shapes.contains(end))
+        shapes.append(end);
+
+  // Keep the way most arrows already run.
+  if (!direction) {
+    qreal right = 0, down = 0;
+    for (const Joined &join : std::as_const(joined)) {
+      const QPointF by =
+          Attachments::outline(join.to).boundingRect().center() -
+          Attachments::outline(join.from).boundingRect().center();
+      const qreal length = std::hypot(by.x(), by.y());
+      if (length > 0) {
+        right += by.x() * std::abs(by.x()) / (length * length);
+        down += by.y() * std::abs(by.y()) / (length * length);
+      }
+    }
+    using DiagramLayout::Direction;
+    direction = std::abs(right) > std::abs(down)
+                    ? (right > 0 ? Direction::Right : Direction::Left)
+                    : (down >= 0 ? Direction::Down : Direction::Up);
+  }
+
+  QList<DiagramLayout::Node> nodes;
+  QRectF before;
+  for (QGraphicsItem *shape : std::as_const(shapes)) {
+    const QRectF bounds = Attachments::outline(shape).boundingRect();
+    nodes.append({bounds.size(), bounds.center()});
+    before |= bounds;
+  }
+  QList<DiagramLayout::Edge> edges;
+  for (const Joined &join : std::as_const(joined))
+    edges.append({int(shapes.indexOf(join.from)), int(shapes.indexOf(join.to)),
+                  join.label});
+  DiagramLayout::Options options;
+  options.direction = *direction;
+  options.useHints = true;
+  const QList<QPointF> centres = DiagramLayout::place(nodes, edges, options);
+
+  // The tidied diagram takes the place of the untidy one.
+  QRectF after;
+  for (int i = 0; i < shapes.size(); ++i)
+    after |= QRectF(
+        centres[i] - QPointF(nodes[i].size.width(), nodes[i].size.height()) / 2,
+        nodes[i].size);
+  QPointF shift = before.center() - after.center();
+  if (hasPage()) { // but does not leave the page if it fits
+    const QRectF page = scene_->sceneRect();
+    const QRectF there = after.translated(shift);
+    if (there.width() <= page.width())
+      shift.rx() += qMax(0.0, page.left() - there.left()) +
+                    qMin(0.0, page.right() - there.right());
+    if (there.height() <= page.height())
+      shift.ry() += qMax(0.0, page.top() - there.top()) +
+                    qMin(0.0, page.bottom() - there.bottom());
+  }
+
+  auto composite = std::make_unique<CompositeAction>();
+  Attachments::Session follow(shapes, all, store, lockCheck());
+  for (int i = 0; i < shapes.size(); ++i) {
+    // Corners on whole pixels, where equal boxes in a row then line up.
+    const QPointF half(nodes[i].size.width() / 2, nodes[i].size.height() / 2);
+    const QPointF by =
+        QPointF((centres[i] + shift - half).toPoint()) - (nodes[i].hint - half);
+    if (by.isNull())
+      continue;
+    const QPointF from = shapes[i]->pos();
+    shapes[i]->setPos(from + by);
+    composite->addAction(std::make_unique<MoveAction>(
+        store->idForItem(shapes[i]), store, from, shapes[i]->pos()));
+  }
+  follow.update();
+  for (const Joined &join : std::as_const(joined)) {
+    const Attachments::Connector line = Attachments::asConnector(join.arrow);
+    QGraphicsItem *label = Attachments::lineLabel(line, all);
+    if (label && !isItemLocked(label))
+      Attachments::placeLineLabel(label, line, all);
+  }
+  if (std::unique_ptr<Action> followed = follow.takeAction())
+    composite->addAction(std::move(followed));
+  if (composite->isEmpty()) {
+    emit statusMessage(tr("Already tidy"));
+    return false;
+  }
+  addAction(std::move(composite));
+  updateTransformHandles();
+  emit canvasModified();
+  revealRect(after.translated(shift));
+  return true;
 }

@@ -44,14 +44,17 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "../core/action.h"
 #include "../core/brush_tip.h"
+#include "../core/diagram_layout.h"
 #include "../core/item_id.h"
 #include "../core/layer.h"
 #include "../core/scene_renderer.h"
 #include "../core/snap_engine.h"
+#include "attachments.h"
 #include "region_bar.h"
 
 class BrushStrokeItem;
@@ -65,6 +68,7 @@ class ItemStore;
 class BusySpinnerOverlay;
 class UndoRedoManager;
 class ElectronicsElementItem;
+class SearchBar;
 class WireItem;
 struct ExportResult;
 
@@ -78,13 +82,10 @@ struct ExportResult;
  * Canvas implements the SceneRenderer interface, allowing drawing tools
  * to work with it through a common abstraction.
  */
-namespace Attachments {
-class Session;
-}
-
 class RasterLayerItem;
 class Canvas : public QGraphicsView, public SceneRenderer {
   Q_OBJECT
+  friend class DrawingTools; ///< draws on behalf of AI assistants
 
 public:
   explicit Canvas(QWidget *parent = nullptr);
@@ -109,6 +110,8 @@ public:
   /// An area chosen with the Select Area tool (scene coordinates).
   bool hasArea() const { return !area_.isEmpty(); }
   QPainterPath area() const { return area_; }
+  /// New rectangles get rounded corners.
+  bool isRoundedCorners() const { return roundedCorners_; }
   bool isSnapToGridEnabled() const;
   bool isSnapToObjectEnabled() const;
   bool isRulerVisible() const;
@@ -174,6 +177,10 @@ public:
   void addDrawAction(QGraphicsItem *item) override;
   void addDeleteAction(QGraphicsItem *item) override;
   void addAction(std::unique_ptr<Action> action) override;
+  /// Everything recorded until the matching end is undone in one step. Pairs
+  /// may be nested.
+  void beginActionGroup() override;
+  void endActionGroup() override;
   void onItemRemoved(QGraphicsItem *item) override;
   void setUndoRedoManager(UndoRedoManager *manager);
 
@@ -202,6 +209,20 @@ public:
    */
   QGraphicsPixmapItem *insertImage(const QImage &image, const QPointF &centre,
                                    const QString &name = QString());
+  /// The page, or for a drawing without one a rectangle holding all of it.
+  QRectF documentRect() const;
+  /// Bring @p sceneArea into view, zooming out only if it does not fit.
+  void revealRect(const QRectF &sceneArea);
+  /// Nobody is looking (a drawing made by an AI assistant): problems are
+  /// kept for takeProblem() instead of being shown in a dialog, and files
+  /// are not added to the recent ones.
+  void setUnattended(bool unattended) { unattended_ = unattended; }
+  /// Start afresh, with a page of @p size or, if that is empty, without one.
+  void newDrawing(const QSize &size, const QColor &background);
+  QString takeProblem() { return std::exchange(problem_, QString()); }
+  /// Rearrange the selected shapes, or else all that arrows join, so that
+  /// the arrows read well; they keep their direction unless one is given.
+  bool tidyDiagram(std::optional<DiagramLayout::Direction> direction);
   /// Choose an area of the drawing in code (tests); the tools do it by drag.
   void setArea(const QPainterPath &area);
 
@@ -214,10 +235,12 @@ signals:
   void opacityChanged(int opacity);
   void cursorPositionChanged(const QPointF &pos);
   void filledShapesChanged(bool filled);
+  void roundedCornersChanged(bool rounded);
   void gridVisibilityChanged(bool visible);
   void fillBrushChanged(const QBrush &brush);
   void snapToGridChanged(bool enabled);
   void snapToObjectChanged(bool enabled);
+  void selectToolWanted(); ///< after drawing, if so set
   void canvasModified();
   /// The document was completely written to its native project file.
   void documentSaved();
@@ -320,6 +343,8 @@ public slots:
   void newCanvas(int width, int height, const QColor &bgColor);
   void toggleGrid();
   void toggleFilledShapes();
+  /// Rounded or square corners, for new and selected rectangles.
+  void toggleRoundedCorners();
   void setFillStyle(Qt::BrushStyle style, bool applyToSelection = true);
   void setFillBrush(const QBrush &brush);
   void toggleSnapToGrid();
@@ -351,7 +376,12 @@ public slots:
   void addImageFromScreenshot(const QImage &image);
   void scaleSelectedItems();
   void rotateSelectedItems();
+  /// Whether drawing one shape or arrow goes back to the Select tool.
+  void setReturnToSelect(bool enabled) { returnToSelect_ = enabled; }
+  /// Look for text in the drawing (Ctrl+F).
+  void openFind();
   void alignSelectedItems();
+  void tidyDiagram() { tidyDiagram(std::nullopt); }
   /// Line up, space out or turn the selected objects.
   void alignSelection(AlignmentMode mode);
   void changeColorOfSelectedItems();
@@ -492,9 +522,42 @@ private:
   QImage renderDocumentArea(const QRectF &area,
                             const QList<QGraphicsItem *> &only) const;
   QColor shapeFill_;
+  bool roundedCorners_ = false;
+  qreal newCornerRadius() const;
   int textSize_ = 0;
   int newTextSize() const;
   QBrush newShapeBrush() const;
+
+  // Scrolling without edges (canvas_view.cpp)
+  QRectF room_;        ///< what can be scrolled to; null: just the page
+  QRectF drawnBounds_; ///< of the whole drawing, when !roomStale_
+  bool roomStale_ = true;
+  bool roomScheduled_ = false;
+  bool updatingRoom_ = false;
+  /// Make room to scroll around the drawing, the view and @p destination.
+  void updateRoom(const QRectF &destination = QRectF());
+  void scheduleRoomUpdate();
+
+  void selectWhatWasDrawn();
+  bool returnToSelect_ = false;
+  ItemId lastDrawn_;
+
+  // Finding text (canvas_find.cpp)
+  SearchBar *findBar_ = nullptr;
+  QList<Attachments::ItemRef> found_; ///< what matches, in reading order
+  int foundAt_ = 0;                   ///< the one being shown
+  /// Search again; @p show also goes to the first match.
+  void updateFind(bool show);
+  void showFound(int step);
+  void drawFound(QPainter *painter);
+
+  bool unattended_ = false;
+  QString problem_;
+  /// Show a problem, or keep it if nobody is there to read it.
+  void reportProblem(const QString &title, const QString &text);
+
+  std::unique_ptr<CompositeAction> actionGroup_; ///< see beginActionGroup()
+  int actionGroupDepth_ = 0;
 
   // Select Area tool (canvas_area.cpp)
   QPainterPath area_;
@@ -801,6 +864,8 @@ private:
                       const QString &oldText, const QString &newText,
                       const std::function<void(const QString &)> &apply);
   std::unique_ptr<DeleteAction> prepareDeleteAction(QGraphicsItem *item);
+  /// Delete objects with their labels and wires, as one undo step.
+  void deleteItems(const QList<QGraphicsItem *> &items);
   bool hasNonNormalBlendModes() const;
   void importSvg(const QString &filePath, const QPointF &position = QPointF());
 
@@ -866,6 +931,7 @@ private:
     bool highlighter = false;
     bool fixedAlpha = false; ///< opacity is baked into pixels
     qreal picture = -1;      ///< own opacity of a picture; -1 for others
+    qreal corner = -1;       ///< corner radius of a box; -1 for others
   };
   struct Restyle {
     struct Part {

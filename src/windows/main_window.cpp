@@ -8,6 +8,8 @@
 #include "../core/recent_files_manager.h"
 #include "../core/theme_manager.h"
 #include "../core/undo_redo_manager.h"
+#include "../mcp/drawing_tools.h"
+#include "../mcp/window_link.h"
 #include "../tools/tool_manager.h"
 #include "../widgets/canvas.h"
 #include "../widgets/dock_title_bar.h"
@@ -138,6 +140,7 @@ MainWindow::MainWindow(QWidget *parent)
 #endif
 
   restoreWindowLayout();
+  restoreAssistantAccess();
 
   _toolPanel->updateBrushSizeDisplay(_canvas->getCurrentBrushSize());
   _toolPanel->updateColorDisplay(_canvas->getCurrentColor());
@@ -276,6 +279,8 @@ bool MainWindow::maybeDiscardPdfAnnotations() {
 }
 
 MainWindow::~MainWindow() {
+  _assistantLink.reset(); // no more calls from outside
+  _assistantTools.reset();
   // Focus and key events still arrive while the child widgets are destroyed.
   disconnect(qApp, nullptr, this, nullptr);
   qApp->removeEventFilter(this);
@@ -301,7 +306,8 @@ void MainWindow::setupStatusBar() {
   // A full shortcut list here was cut off at any normal window width; it
   // lives in Help > Keyboard Shortcuts (F1) instead.
   _statusLabel = new QLabel(
-      tr("\u2726 Ready  |  F1: keyboard shortcuts  |  Ctrl+Scroll: zoom"),
+      tr("\u2726 Ready  |  Ctrl+K: find a command  |  F1: keyboard shortcuts  "
+         "|  Ctrl+Scroll: zoom"),
       this);
   _measurementLabel = new QLabel("", this);
   statusBar()->addWidget(_statusLabel);
@@ -948,6 +954,8 @@ void MainWindow::setupConnections() {
     // Connect filled shapes toggle to PDF viewer
     connect(_canvas, &Canvas::filledShapesChanged, _pdfViewer,
             &PdfViewer::setFilledShapes);
+    connect(_canvas, &Canvas::roundedCornersChanged, _pdfViewer,
+            &PdfViewer::setRoundedCorners);
   }
 #endif
 
@@ -1048,6 +1056,10 @@ void MainWindow::setupConnections() {
   // Filled shapes feedback
   connect(_canvas, &Canvas::filledShapesChanged, this,
           &MainWindow::onFilledShapesChanged);
+  connect(_toolPanel, &ToolPanel::toggleRoundedCornersAction, _canvas,
+          &Canvas::toggleRoundedCorners);
+  connect(_canvas, &Canvas::roundedCornersChanged, this,
+          &MainWindow::onRoundedCornersChanged);
   // The grid can be toggled from the menu, the tool panel or the G key;
   // keep every checkable control in step.
   connect(_canvas, &Canvas::gridVisibilityChanged, this, [this](bool visible) {
@@ -1191,6 +1203,8 @@ void MainWindow::setupMenuBar() {
                SLOT(onEditDelete()));
   createAction(editMenu, "D&uplicate", QKeySequence(Qt::CTRL | Qt::Key_D), this,
                SLOT(onEditDuplicate()));
+  createAction(editMenu, "&Find Text...", QKeySequence::Find, this,
+               SLOT(onFind()));
   createAction(editMenu, "Extract Color Selection to New Layer",
                QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_J), _canvas,
                SLOT(extractColorSelectionToNewLayer()));
@@ -1237,6 +1251,11 @@ void MainWindow::setupMenuBar() {
                    _canvas, SLOT(toggleFilledShapes()));
   _filledAction->setCheckable(true);
   _filledAction->setChecked(_canvas->isFilledShapes());
+  _roundedAction = createAction(viewMenu, "Toggle R&ounded Corners",
+                                QKeySequence(Qt::CTRL | Qt::Key_B), _canvas,
+                                SLOT(toggleRoundedCorners()));
+  _roundedAction->setCheckable(true);
+  _roundedAction->setChecked(_canvas->isRoundedCorners());
 
   viewMenu->addSeparator();
 
@@ -1293,11 +1312,13 @@ void MainWindow::setupMenuBar() {
                QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_BracketLeft),
                _canvas, SLOT(sendToBack()));
 
-  createAction(editMenu, "Flip &Horizontal",
+  QMenu *transformMenu = editMenu->addMenu("Trans&form");
+  createAction(transformMenu, "Flip &Horizontal",
                QKeySequence(Qt::SHIFT | Qt::Key_H), _canvas,
                SLOT(flipSelectionHorizontally()));
-  createAction(editMenu, "Flip &Vertical", QKeySequence(Qt::SHIFT | Qt::Key_V),
-               _canvas, SLOT(flipSelectionVertically()));
+  createAction(transformMenu, "Flip &Vertical",
+               QKeySequence(Qt::SHIFT | Qt::Key_V), _canvas,
+               SLOT(flipSelectionVertically()));
 
   createAction(editMenu, "&Lock Selected", QKeySequence(Qt::CTRL | Qt::Key_L),
                _canvas, SLOT(lockSelectedItems()));
@@ -1314,40 +1335,45 @@ void MainWindow::setupMenuBar() {
                SLOT(ungroupSelectedItems()));
 
   // Edit menu - scaling (elements)
-  editMenu->addSeparator();
+  transformMenu->addSeparator();
   // Ctrl+Shift+S is Save As on every platform, so resizing uses Ctrl+Alt+S.
-  createAction(editMenu, "Resize Selected &Elements...",
+  createAction(transformMenu, "Resize Selected &Elements...",
                QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_S), _canvas,
                SLOT(scaleSelectedItems()));
-  createAction(editMenu, "Resize Active &Layer...",
+  createAction(transformMenu, "Resize Active &Layer...",
                QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_R), _canvas,
                SLOT(scaleActiveLayer()));
 
   // Edit menu - perspective transform
-  createAction(editMenu, "&Perspective Transform...",
+  createAction(transformMenu, "&Perspective Transform...",
                QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P), _canvas,
                SLOT(perspectiveTransformSelectedItems()));
 
   // Edit menu - rotation and alignment
-  editMenu->addSeparator();
-  createAction(editMenu, "Rotate Selected &Items...",
+  createAction(transformMenu, "Rotate Selected &Items...",
                QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_R), _canvas,
                SLOT(rotateSelectedItems()));
-  editMenu->addAction("Align Items...", _canvas, SLOT(alignSelectedItems()));
+  arrangeMenu->addSeparator();
+  arrangeMenu->addAction("&Align Items...", _canvas,
+                         SLOT(alignSelectedItems()));
+  createAction(arrangeMenu, "&Tidy Diagram",
+               QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_D), _canvas,
+               SLOT(tidyDiagram()));
 
   // Edit menu - canvas resize
   editMenu->addSeparator();
-  createAction(editMenu, "Resize &Canvas...",
+  QMenu *canvasMenu = editMenu->addMenu("Can&vas");
+  createAction(canvasMenu, "&Resize Canvas...",
                QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_C), _canvas,
                SLOT(resizeCanvas()));
-  editMenu->addAction(tr("Rotate Canvas 90\u00b0 C&lockwise"), _canvas,
-                      SLOT(rotatePageClockwise()));
-  editMenu->addAction(tr("Rotate Canvas 90\u00b0 Counter-Clock&wise"), _canvas,
-                      SLOT(rotatePageCounterClockwise()));
-  editMenu->addAction(tr("Flip Canvas Hori&zontally"), _canvas,
-                      SLOT(flipPageHorizontally()));
-  editMenu->addAction(tr("Flip Canvas Verti&cally"), _canvas,
-                      SLOT(flipPageVertically()));
+  canvasMenu->addAction(tr("Rotate Canvas 90\u00b0 C&lockwise"), _canvas,
+                        SLOT(rotatePageClockwise()));
+  canvasMenu->addAction(tr("Rotate Canvas 90\u00b0 Counter-Clock&wise"),
+                        _canvas, SLOT(rotatePageCounterClockwise()));
+  canvasMenu->addAction(tr("Flip Canvas Hori&zontally"), _canvas,
+                        SLOT(flipPageHorizontally()));
+  canvasMenu->addAction(tr("Flip Canvas Verti&cally"), _canvas,
+                        SLOT(flipPageVertically()));
 
   // Layer menu: vector and raster layers live side by side.
   QMenu *layerMenu = menuBar->addMenu(tr("&Layer"));
@@ -1379,6 +1405,20 @@ void MainWindow::setupMenuBar() {
                             _toolPanel, &ToolPanel::onActionPixelEraser);
   pixelEraserAction->setStatusTip(
       tr("Make pixels of raster layers, images and brush strokes transparent"));
+  toolsMenu->addSeparator();
+  QAction *returnAction =
+      toolsMenu->addAction(tr("Return to &Select After Drawing"));
+  returnAction->setCheckable(true);
+  returnAction->setStatusTip(
+      tr("Go back to the Select tool after each shape or arrow"));
+  const QString returnKey = QStringLiteral("tools/returnToSelect");
+  connect(returnAction, &QAction::toggled, _canvas, [this, returnKey](bool on) {
+    _canvas->setReturnToSelect(on);
+    QSettings().setValue(returnKey, on);
+  });
+  returnAction->setChecked(QSettings().value(returnKey, false).toBool());
+  connect(_canvas, &Canvas::selectToolWanted, _toolPanel,
+          &ToolPanel::onActionSelection);
   toolsMenu->addSeparator();
 
   _autoSaveAction = toolsMenu->addAction("Enable &Auto-Save");
@@ -1463,6 +1503,9 @@ void MainWindow::setupMenuBar() {
 
   // Help menu
   QMenu *helpMenu = menuBar->addMenu("&Help");
+  _paletteAction = helpMenu->addAction(tr("&Find a Command..."), this,
+                                       &MainWindow::showCommandPalette);
+  _paletteAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_K));
 
   QAction *shortcutsAction =
       helpMenu->addAction(tr("&Keyboard Shortcuts"), this, [this]() {
@@ -1480,6 +1523,8 @@ void MainWindow::setupMenuBar() {
             "<tr><td>L / A / Shift+A</td><td>Line / Arrow / Curved "
             "Arrow</td></tr>"
             "<tr><td>R / D / C</td><td>Rectangle / Diamond / Circle</td></tr>"
+            "<tr><td>1 ... 9</td><td>Select, Rectangle, Diamond, Circle, "
+            "Arrow, Line, Pen, Text, Eraser</td></tr>"
             "<tr><td>Shift+B / W</td><td>Bezier / Wire</td></tr>"
             "<tr><td>S or V / Shift+S</td><td>Select / Lasso</td></tr>"
             "<tr><td>H / K</td><td>Pan / Color</td></tr>"
@@ -1503,9 +1548,13 @@ void MainWindow::setupMenuBar() {
             "</table></td><td width='24'></td><td><table cellspacing='4'>"
             "<tr><td colspan='2'><b>View</b></td></tr>"
             "<tr><td>G / Shift+G</td><td>Grid / Snap to grid</td></tr>"
-            "<tr><td>B</td><td>Filled shapes</td></tr>"
+            "<tr><td>B / Ctrl+B</td><td>Filled shapes / Rounded "
+            "corners</td></tr>"
             "<tr><td>Ctrl+Scroll, + / - / 0</td><td>Zoom</td></tr>"
             "<tr><td>F11</td><td>Full screen on / off</td></tr>"
+            "<tr><td><b>Ctrl+K</b></td><td><b>Find any command by name</b>"
+            "</td></tr>"
+            "<tr><td>Ctrl+F</td><td>Find text in the drawing or PDF</td></tr>"
             "<tr><td>F5 / F6 / F7</td><td>Tools / Layers / Element "
             "panels</td></tr>"
             "<tr><td>Shift+1</td><td>Zoom to fit</td></tr>"
@@ -1517,6 +1566,8 @@ void MainWindow::setupMenuBar() {
             "<tr><td>Shift+H / Shift+V</td><td>Flip horizontal / "
             "vertical</td></tr>"
             "<tr><td>Ctrl+G / Ctrl+Shift+U</td><td>Group / Ungroup</td></tr>"
+            "<tr><td>Ctrl+Shift+D</td><td>Tidy a diagram of boxes and "
+            "arrows</td></tr>"
             "<tr><td>Ctrl+] / Ctrl+[</td><td>Bring forward / Send backward "
             "(add Shift: to front / back)</td></tr>"
             "<tr><td>Ctrl+L / Ctrl+Shift+L</td><td>Lock / Unlock all</td></tr>"
@@ -1531,6 +1582,15 @@ void MainWindow::setupMenuBar() {
         box.exec();
       });
   shortcutsAction->setShortcut(QKeySequence(Qt::Key_F1));
+  helpMenu->addSeparator();
+  _assistantAction = helpMenu->addAction(tr("Let AI Assistants &Draw Here"));
+  _assistantAction->setCheckable(true);
+  _assistantAction->setToolTip(
+      tr("Assistants you have connected can see and change this drawing"));
+  connect(_assistantAction, &QAction::toggled, this,
+          &MainWindow::setAssistantsAllowed);
+  helpMenu->addAction(tr("&Connect an AI Assistant..."), this,
+                      &MainWindow::showAssistantSetup);
   helpMenu->addSeparator();
   helpMenu->addAction("&About", this, [this]() {
     QMessageBox::about(
@@ -1701,6 +1761,11 @@ void MainWindow::onFilledShapesChanged(bool filled) {
   _toolPanel->updateFilledShapesDisplay(filled);
   if (_filledAction)
     _filledAction->setChecked(filled);
+}
+void MainWindow::onRoundedCornersChanged(bool rounded) {
+  _toolPanel->updateRoundedCornersDisplay(rounded);
+  if (_roundedAction)
+    _roundedAction->setChecked(rounded);
 }
 void MainWindow::onCursorPositionChanged(const QPointF &pos) {
   if (_positionStatusLabel)
@@ -2083,14 +2148,6 @@ void MainWindow::keyPressEvent(QKeyEvent *event) {
              (event->modifiers() & Qt::ShiftModifier)) {
     _canvas->ungroupSelectedItems();
   }
-#ifdef HAVE_QT_PDF
-  // PDF search (Ctrl+F when PDF panel is visible); must precede the plain
-  // tool keys below.
-  else if (event->key() == Qt::Key_F && ctrl && _pdfPanel &&
-           _pdfPanel->isVisible() && _pdfViewer) {
-    _pdfViewer->openSearch();
-  }
-#endif
   // Tool shortcuts
   else if (event->key() == Qt::Key_P && !ctrl) {
     _toolPanel->onActionPen();
@@ -2187,6 +2244,17 @@ void MainWindow::keyPressEvent(QKeyEvent *event) {
     onZoomOut();
   } else if (event->key() == Qt::Key_0) {
     onZoomReset();
+  } else if (event->key() >= Qt::Key_1 && event->key() <= Qt::Key_9 &&
+             !(event->modifiers() &
+               (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
+    using Pick = void (ToolPanel::*)();
+    static constexpr Pick kPicks[] = {
+        &ToolPanel::onActionSelection, &ToolPanel::onActionRectangle,
+        &ToolPanel::onActionDiamond,   &ToolPanel::onActionCircle,
+        &ToolPanel::onActionArrow,     &ToolPanel::onActionLine,
+        &ToolPanel::onActionPen,       &ToolPanel::onActionText,
+        &ToolPanel::onActionEraser};
+    (_toolPanel->*kPicks[event->key() - Qt::Key_1])();
   } else {
     QMainWindow::keyPressEvent(event);
   }

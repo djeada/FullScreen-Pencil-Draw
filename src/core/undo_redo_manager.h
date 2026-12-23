@@ -72,6 +72,14 @@ public:
   const void *undoOwner() const;
   const void *redoOwner() const;
 
+  /// The action undo() / redo() would replay, or null.
+  const Action *nextUndo() const {
+    return undoStack_.empty() ? nullptr : undoStack_.back().get();
+  }
+  const Action *nextRedo() const {
+    return redoStack_.empty() ? nullptr : redoStack_.back().get();
+  }
+
   void addDiscardListener(DiscardListener listener) {
     discardListeners_.push_back(std::move(listener));
   }

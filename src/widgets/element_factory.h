@@ -9,6 +9,7 @@
 #define ELEMENT_FACTORY_H
 
 #include <QString>
+#include <QStringList>
 
 /// MIME type of an element dragged from the element library onto a canvas;
 /// the payload is the element id (UTF-8).
@@ -22,6 +23,9 @@ class QGraphicsItem;
  *         is unknown.
  */
 QGraphicsItem *createDiagramElement(const QString &elementId);
+
+/// Every id createDiagramElement() knows, in alphabetical order.
+QStringList diagramElementIds();
 
 /**
  * @brief The bank id an element was created with, or an empty string for
