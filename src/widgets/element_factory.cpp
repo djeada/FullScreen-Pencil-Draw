@@ -78,6 +78,12 @@ QGraphicsItem *createDiagramElement(const QString &elementId) {
   return item;
 }
 
+QStringList diagramElementIds() {
+  QStringList ids = creators().keys();
+  ids.sort();
+  return ids;
+}
+
 QString diagramElementId(const QGraphicsItem *item) {
   return item ? item->data(kElementIdDataKey).toString() : QString();
 }

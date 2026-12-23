@@ -508,12 +508,20 @@ ToolPanel::ToolPanel(QWidget *parent)
   connect(actionFilledShapes, &QAction::triggered, this,
           &ToolPanel::onActionFilledShapes);
 
+  actionRoundedCorners = new QAction("▢ Rounded", this);
+  actionRoundedCorners->setToolTip(
+      "Rounded corners for new and selected rectangles (Ctrl+B)");
+  actionRoundedCorners->setCheckable(true);
+  connect(actionRoundedCorners, &QAction::triggered, this,
+          &ToolPanel::toggleRoundedCornersAction);
+
   QWidget *toggleWidget = new QWidget(container);
   QHBoxLayout *toggleLayout = new QHBoxLayout(toggleWidget);
   toggleLayout->setSpacing(4);
   toggleLayout->setContentsMargins(0, 0, 0, 0);
   toggleLayout->addWidget(createToolButton(actionGrid, toggleWidget));
   toggleLayout->addWidget(createToolButton(actionFilledShapes, toggleWidget));
+  toggleLayout->addWidget(createToolButton(actionRoundedCorners, toggleWidget));
   toggleWidget->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
   mainLayout->addWidget(toggleWidget, 0, Qt::AlignHCenter);
 
@@ -631,7 +639,7 @@ ToolPanel::ToolPanel(QWidget *parent)
   strokeStyleCombo_->addItem("Dashed line", static_cast<int>(Qt::DashLine));
   strokeStyleCombo_->addItem("Dotted line", static_cast<int>(Qt::DotLine));
   strokeStyleCombo_->setToolTip(
-      "Outline style for shapes, lines and straight arrows");
+      "Outline style for shapes, lines, arrows and curves");
   strokeStyleCombo_->setMaximumWidth(140);
   // activated, not currentIndexChanged: picking the shown style again must
   // still apply it to a new selection.
@@ -1085,6 +1093,10 @@ void ToolPanel::updateOpacityDisplay(int opacity) {
   opacityLabel->setText(
       tr("Opacity %1%").arg(qRound(opacitySlider->value() * 100.0 / 255.0)));
 }
+void ToolPanel::updateRoundedCornersDisplay(bool rounded) {
+  actionRoundedCorners->setChecked(rounded);
+}
+
 void ToolPanel::updateFilledShapesDisplay(bool filled) {
   actionFilledShapes->setChecked(filled);
 }

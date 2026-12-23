@@ -1,0 +1,289 @@
+{
+  "instructions": "Draw diagrams, sketches and annotated pictures with FullScreen Pencil Draw. Start with new_drawing or open_drawing and pass the returned handle as \"drawing\" to the other tools. The handle \"window\" is the drawing the user has open in the app; it works once they turn on Help > Let AI Assistants Draw Here. Each call is one undo step for the user. For anything made of boxes and arrows use draw_diagram, which works out the layout. Look at the result with view_drawing before you say it is done. Coordinates are in pixels, x to the right and y down; places are given by the top left corner. Drawings other than \"window\" are lost when the program ends unless saved with save_drawing.",
+  "shared": {
+    "drawing": {
+      "drawing": {"type": "string", "description": "Handle from new_drawing or open_drawing, or \"window\" for the drawing open in the app."}
+    },
+    "look": {
+      "stroke": {"type": "string", "description": "Line colour: a name, #rrggbb or #aarrggbb. \"none\" for no outline."},
+      "stroke_width": {"type": "number", "minimum": 0.5, "maximum": 100, "description": "Line width in pixels."},
+      "stroke_style": {"type": "string", "enum": ["solid", "dashed", "dotted"]},
+      "fill": {"type": "string", "description": "Colour inside a closed shape; \"none\" for see-through."},
+      "rounded": {"type": "boolean", "description": "Rounded corners (rectangles only)."},
+      "text_color": {"type": "string", "description": "Colour of the text or label. By default one that can be read on the fill."},
+      "font_size": {"type": "integer", "minimum": 4, "maximum": 400, "description": "Text size in points."}
+    },
+    "place": {
+      "x": {"type": "number", "minimum": -1000000, "maximum": 1000000, "description": "Left edge."},
+      "y": {"type": "number", "minimum": -1000000, "maximum": 1000000, "description": "Top edge."},
+      "width": {"type": "number", "minimum": 1, "maximum": 100000},
+      "height": {"type": "number", "minimum": 1, "maximum": 100000}
+    },
+    "points": {
+      "points": {"type": "array", "minItems": 2, "maxItems": 5000, "description": "[x, y] pairs.", "items": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number", "minimum": -1000000, "maximum": 1000000}}}
+    },
+    "region": {
+      "region": {
+        "type": "object", "additionalProperties": false, "required": ["x", "y", "width", "height"],
+        "properties": {"@use": ["place"]}
+      }
+    }
+  },
+  "tools": [
+    {
+      "name": "new_drawing",
+      "title": "New drawing",
+      "description": "Start an empty drawing and return its handle. Without a size it has no edges and exports fit what is drawn; with a size it is a page and exactly that area is exported. It is private to you until saved, and is kept until close_drawing or the end of the program.",
+      "inputSchema": {
+        "type": "object", "additionalProperties": false,
+        "properties": {
+          "width": {"type": "integer", "minimum": 1, "maximum": 20000, "description": "Page width in pixels. Give both or neither."},
+          "height": {"type": "integer", "minimum": 1, "maximum": 20000},
+          "background": {"type": "string", "description": "Colour behind the drawing, or \"transparent\". White by default."}
+        }
+      },
+      "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
+    },
+    {
+      "name": "open_drawing",
+      "title": "Open a file",
+      "description": "Open a project (.fspd) or a picture (PNG, JPEG, WebP, ...) and return a handle. A picture becomes the page, locked in place, ready to be annotated. The file itself is not changed until you save over it.",
+      "inputSchema": {
+        "type": "object", "additionalProperties": false, "required": ["path"],
+        "properties": {"path": {"type": "string", "description": "Absolute path."}}
+      },
+      "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
+    },
+    {
+      "name": "list_drawings",
+      "title": "List drawings",
+      "description": "The handles in use, and whether the app's window can be reached as \"window\".",
+      "inputSchema": {"type": "object", "additionalProperties": false},
+      "annotations": {"readOnlyHint": true, "openWorldHint": false}
+    },
+    {
+      "name": "close_drawing",
+      "title": "Close a drawing",
+      "description": "Forget a drawing you opened. Unsaved changes to it are lost. The user's window cannot be closed.",
+      "inputSchema": {
+        "type": "object", "additionalProperties": false, "required": ["drawing"],
+        "properties": {"@use": ["drawing"]}
+      },
+      "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}
+    },
+    {
+      "name": "save_drawing",
+      "title": "Save or export",
+      "description": "Write the drawing to a file; the ending decides the format. .fspd stays editable; .png, .jpg, .webp, .tiff, .bmp, .pdf and .svg are exports. An existing file is only replaced with overwrite: true.",
+      "inputSchema": {
+        "type": "object", "additionalProperties": false, "required": ["drawing", "path"],
+        "properties": {
+          "@use": ["drawing"],
+          "path": {"type": "string", "description": "Absolute path."},
+          "overwrite": {"type": "boolean", "description": "Replace the file if there is one."}
+        }
+      },
+      "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false}
+    },
+    {
+      "name": "describe_drawing",
+      "title": "Describe a drawing",
+      "description": "List the objects from bottom to top with their ids, places, texts and, for arrows, the shapes they join. For \"window\" also what the user has selected and is looking at.",
+      "inputSchema": {
+        "type": "object", "additionalProperties": false, "required": ["drawing"],
+        "properties": {
+          "@use": ["drawing", "region"],
+          "selected_only": {"type": "boolean", "description": "Only what is selected."},
+          "limit": {"type": "integer", "minimum": 1, "maximum": 2000, "description": "At most this many objects (200 by default)."},
+          "offset": {"type": "integer", "minimum": 0, "description": "Leave out this many first."}
+        }
+      },
+      "annotations": {"readOnlyHint": true, "openWorldHint": false}
+    },
+    {
+      "name": "view_drawing",
+      "title": "Look at a drawing",
+      "description": "A picture of the drawing, or of one region of it. The text beside it says which area it shows and at what scale.",
+      "inputSchema": {
+        "type": "object", "additionalProperties": false, "required": ["drawing"],
+        "properties": {
+          "@use": ["drawing", "region"],
+          "max_size": {"type": "integer", "minimum": 64, "maximum": 4096, "description": "Longest side of the picture in pixels (1200 by default)."}
+        }
+      },
+      "annotations": {"readOnlyHint": true, "openWorldHint": false}
+    },
+    {
+      "name": "draw",
+      "title": "Draw objects",
+      "description": "Add objects, in order from bottom to top, and return their ids. rectangle, ellipse, diamond and image take x, y, width, height; text and symbol take x, y; line, arrow, curve and polygon take points. An arrow or line can instead join two shapes with from and to: it then runs from edge to edge and follows the shapes when they move. A label is written inside a shape, or beside a line. Text between $ signs is set as a formula.",
+      "inputSchema": {
+        "type": "object", "additionalProperties": false, "required": ["drawing", "objects"],
+        "properties": {
+          "@use": ["drawing"],
+          "objects": {
+            "type": "array", "minItems": 1, "maxItems": 500,
+            "items": {
+              "type": "object", "additionalProperties": false, "required": ["type"],
+              "properties": {
+                "type": {"type": "string", "enum": ["rectangle", "ellipse", "diamond", "polygon", "line", "arrow", "curve", "text", "image", "symbol"]},
+                "key": {"type": "string", "maxLength": 200, "description": "Your own name for the object, for from and to within this call."},
+                "@use": ["place", "points", "look"],
+                "from": {"type": "string", "description": "Key or id of the shape a line or arrow starts at."},
+                "to": {"type": "string", "description": "Key or id of the shape it leads to."},
+                "label": {"type": "string", "maxLength": 5000, "description": "Text inside a shape, beside a line, or the name of a symbol."},
+                "text": {"type": "string", "maxLength": 20000, "description": "For text. With a width, long lines wrap."},
+                "path": {"type": "string", "description": "For image: absolute path of the picture."},
+                "symbol": {"type": "string", "description": "For symbol: a name from list_symbols."}
+              }
+            }
+          }
+        }
+      },
+      "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
+    },
+    {
+      "name": "draw_diagram",
+      "title": "Draw a diagram",
+      "description": "Draw boxes joined by arrows, with sizes and places worked out so that the arrows read well: flowcharts, architectures, state machines, trees. Returns the id of every node and edge. It goes beside what is already drawn unless x and y say where.",
+      "inputSchema": {
+        "type": "object", "additionalProperties": false, "required": ["drawing", "nodes"],
+        "properties": {
+          "@use": ["drawing"],
+          "direction": {"type": "string", "enum": ["down", "right", "up", "left"], "description": "Which way the arrows run (down by default)."},
+          "nodes": {
+            "type": "array", "minItems": 1, "maxItems": 200,
+            "items": {
+              "type": "object", "additionalProperties": false, "required": ["key"],
+              "properties": {
+                "key": {"type": "string", "maxLength": 200, "description": "Name used by the edges."},
+                "label": {"type": "string", "maxLength": 2000, "description": "Text in the node; the key if left out."},
+                "shape": {"type": "string", "enum": ["rectangle", "ellipse", "diamond", "symbol"], "description": "rectangle by default. diamond suits decisions."},
+                "symbol": {"type": "string", "description": "For shape symbol: a name from list_symbols."},
+                "@use": ["look"]
+              }
+            }
+          },
+          "edges": {
+            "type": "array", "maxItems": 500,
+            "items": {
+              "type": "object", "additionalProperties": false, "required": ["from", "to"],
+              "properties": {
+                "from": {"type": "string"},
+                "to": {"type": "string"},
+                "label": {"type": "string", "maxLength": 500},
+                "arrow": {"type": "boolean", "description": "false for a plain line."},
+                "stroke": {"type": "string"},
+                "stroke_width": {"type": "number", "minimum": 0.5, "maximum": 100},
+                "stroke_style": {"type": "string", "enum": ["solid", "dashed", "dotted"]}
+              }
+            }
+          },
+          "x": {"type": "number", "minimum": -1000000, "maximum": 1000000, "description": "Left edge of the diagram. Give both or neither."},
+          "y": {"type": "number", "minimum": -1000000, "maximum": 1000000}
+        }
+      },
+      "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
+    },
+    {
+      "name": "edit_objects",
+      "title": "Change objects",
+      "description": "Move, resize, restyle or rename objects; only what you give changes. Labels and attached arrows follow their shapes.",
+      "inputSchema": {
+        "type": "object", "additionalProperties": false, "required": ["drawing", "changes"],
+        "properties": {
+          "@use": ["drawing"],
+          "changes": {
+            "type": "array", "minItems": 1, "maxItems": 500,
+            "items": {
+              "type": "object", "additionalProperties": false, "required": ["id"],
+              "properties": {
+                "id": {"type": "string", "description": "From draw, draw_diagram or describe_drawing."},
+                "@use": ["place", "look"],
+                "label": {"type": "string", "maxLength": 5000, "description": "New label of a shape, line or symbol; empty to remove it."},
+                "text": {"type": "string", "maxLength": 20000, "description": "New words of a text object."},
+                "from": {"type": "string", "description": "Id of the shape a line or arrow should start at."},
+                "to": {"type": "string", "description": "Id of the shape it should lead to."}
+              }
+            }
+          }
+        }
+      },
+      "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+    },
+    {
+      "name": "delete_objects",
+      "title": "Delete objects",
+      "description": "Delete objects together with their labels.",
+      "inputSchema": {
+        "type": "object", "additionalProperties": false, "required": ["drawing", "ids"],
+        "properties": {
+          "@use": ["drawing"],
+          "ids": {"type": "array", "minItems": 1, "maxItems": 2000, "items": {"type": "string"}}
+        }
+      },
+      "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}
+    },
+    {
+      "name": "arrange_objects",
+      "title": "Arrange objects",
+      "description": "Line up, space out, stack or group objects. tidy rearranges boxes and arrows into a clear diagram: the given ones, or everything arrows join if ids is left out.",
+      "inputSchema": {
+        "type": "object", "additionalProperties": false, "required": ["drawing", "action"],
+        "properties": {
+          "@use": ["drawing"],
+          "action": {"type": "string", "enum": ["align_left", "align_center", "align_right", "align_top", "align_middle", "align_bottom", "distribute_across", "distribute_down", "bring_to_front", "send_to_back", "group", "ungroup", "tidy"]},
+          "ids": {"type": "array", "maxItems": 2000, "items": {"type": "string"}},
+          "direction": {"type": "string", "enum": ["down", "right", "up", "left"], "description": "For tidy: which way the arrows should run. Kept as it is if left out."}
+        }
+      },
+      "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+    },
+    {
+      "name": "edit_area",
+      "title": "Hide or crop an area",
+      "description": "pixelate or blur makes what a region shows unreadable, for passwords, faces and the like; crop cuts the drawing down to it. In a saved project drawn objects are still there underneath: share an exported picture.",
+      "inputSchema": {
+        "type": "object", "additionalProperties": false, "required": ["drawing", "effect", "region"],
+        "properties": {
+          "@use": ["drawing", "region"],
+          "effect": {"type": "string", "enum": ["pixelate", "blur", "crop"]}
+        }
+      },
+      "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}
+    },
+    {
+      "name": "undo",
+      "title": "Undo",
+      "description": "Take back your last change. Changes the user made are left alone.",
+      "inputSchema": {
+        "type": "object", "additionalProperties": false, "required": ["drawing"],
+        "properties": {
+          "@use": ["drawing"],
+          "steps": {"type": "integer", "minimum": 1, "maximum": 100}
+        }
+      },
+      "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
+    },
+    {
+      "name": "redo",
+      "title": "Redo",
+      "description": "Bring back what undo took back.",
+      "inputSchema": {
+        "type": "object", "additionalProperties": false, "required": ["drawing"],
+        "properties": {
+          "@use": ["drawing"],
+          "steps": {"type": "integer", "minimum": 1, "maximum": 100}
+        }
+      },
+      "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
+    },
+    {
+      "name": "list_symbols",
+      "title": "List symbols",
+      "description": "Names of the ready-made symbols (servers, databases, queues, circuit parts, ...) for draw and draw_diagram.",
+      "inputSchema": {"type": "object", "additionalProperties": false},
+      "annotations": {"readOnlyHint": true, "openWorldHint": false}
+    }
+  ]
+}

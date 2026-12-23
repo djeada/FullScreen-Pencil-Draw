@@ -11,6 +11,10 @@ inline const QString ApplicationName = "FullScreenPencilDraw";
 /// translucency follow different rules from a pen stroke.
 inline constexpr int HighlighterDataKey = 0x484c49; // "HLI"
 
+/// Set on curved arrows and Bezier paths: lines that can be dashed, unlike
+/// freehand strokes, which are paths as well.
+inline constexpr int CurveDataKey = 0x435256; // "CRV"
+
 /** @brief Set on text written as the label of a line or arrow. */
 inline constexpr int LineLabelDataKey = 0x4c4c42; // "LLB"
 

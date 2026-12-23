@@ -95,6 +95,10 @@ public:
   QPointF visibleCentre() const {
     return contentRect_.center() + QPointF(PADDING, PADDING);
   }
+  /// Where the words are painted, in item coordinates.
+  QRectF visibleRect() const {
+    return contentRect_.translated(PADDING, PADDING);
+  }
 
   /**
    * @brief Set the text content.

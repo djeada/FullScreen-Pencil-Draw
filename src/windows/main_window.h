@@ -9,6 +9,8 @@
 #include <QSplitter>
 #include <memory>
 
+class DrawingTools;
+class WindowLink;
 class Canvas;
 class ToolPanel;
 class LayerPanel;
@@ -57,6 +59,14 @@ private slots:
   void onOpacityChanged(int opacity);
   void onCursorPositionChanged(const QPointF &pos);
   void onFilledShapesChanged(bool filled);
+  void onRoundedCornersChanged(bool rounded);
+  /// Let AI assistants use the drawing in this window (src/mcp).
+  void setAssistantsAllowed(bool allowed);
+  void showAssistantSetup();
+  void restoreAssistantAccess(); ///< as it was left last time
+  /// Any command, tool or symbol by name (Ctrl+K).
+  void showCommandPalette();
+  void onFind(); ///< in the PDF if one is open, or else in the drawing
   void onSnapToGridChanged(bool enabled);
   void onSnapToObjectChanged(bool enabled);
   void onRulerVisibilityChanged(bool visible);
@@ -136,6 +146,13 @@ private:
   QAction *_exportAnnotatedPdfAction = nullptr;
   QAction *_closePdfAction = nullptr;
   QAction *_filledAction = nullptr;
+  QAction *_roundedAction = nullptr;
+  QAction *_assistantAction = nullptr;
+  QAction *_paletteAction = nullptr;
+  QStringList _recentCommands;       ///< used from the palette, latest first
+  QLabel *_assistantLabel = nullptr; ///< in the status bar while allowed
+  std::unique_ptr<DrawingTools> _assistantTools;
+  std::unique_ptr<WindowLink> _assistantLink;
   QAction *_measurementAction;
   bool _documentDirty = false;
   bool _pdfModeTitle = false;

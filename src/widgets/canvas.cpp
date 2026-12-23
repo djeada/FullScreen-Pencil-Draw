@@ -4,6 +4,7 @@
  */
 #include "canvas.h"
 #include "../core/app_constants.h"
+#include "../core/box_item.h"
 #include "../core/document_exporter.h"
 #include "../core/file_dialogs.h"
 #include "../core/fill_utils.h"
@@ -68,6 +69,7 @@
 #include <QPushButton>
 #include <QQueue>
 #include <QRubberBand>
+#include <QScopeGuard>
 #include <QScrollBar>
 #include <QSet>
 #include <QStyleOptionGraphicsItem>
@@ -251,7 +253,7 @@ QPainterPath drawnShape(const QGraphicsItem *item, qreal slack = 0.0) {
     return item->shape();
   QPainterPath geometry;
   if (auto *rect = dynamic_cast<const QGraphicsRectItem *>(item)) {
-    geometry.addRect(rect->rect());
+    geometry = BoxItem::outlineOf(rect);
   } else if (auto *ellipse = dynamic_cast<const QGraphicsEllipseItem *>(item)) {
     geometry.addEllipse(ellipse->rect());
   } else if (auto *polygon = dynamic_cast<const QGraphicsPolygonItem *>(item)) {
@@ -382,6 +384,13 @@ Canvas::Canvas(QWidget *parent)
           &Canvas::canvasModified);
   connect(layerManager_, &LayerManager::itemOrderChanged, this,
           &Canvas::canvasModified);
+  const auto drawingChanged = [this]() {
+    roomStale_ = true;
+    scheduleRoomUpdate();
+  };
+  connect(this, &Canvas::canvasModified, this, drawingChanged);
+  // Changing the page, and every scene change that is not a recorded edit.
+  connect(scene_, &QGraphicsScene::sceneRectChanged, this, drawingChanged);
 
   if (sceneController_ && sceneController_->itemStore()) {
     // Re-editing existing text or diagram code changes the document too.
@@ -604,6 +613,7 @@ void Canvas::addDrawAction(QGraphicsItem *item) {
   if (action) {
     addAction(std::move(action));
   }
+  lastDrawn_ = itemStore() ? itemStore()->idForItem(item) : ItemId();
   emit canvasModified();
 }
 
@@ -790,6 +800,10 @@ void Canvas::onItemRemoved(QGraphicsItem *item) {
 }
 
 void Canvas::addAction(std::unique_ptr<Action> action) {
+  if (actionGroup_) {
+    actionGroup_->addAction(std::move(action));
+    return;
+  }
   if (undoRedoManager_) {
     undoRedoManager_->push(std::move(action), this);
   } else {
@@ -1569,6 +1583,8 @@ QPen Canvas::shapePen() const {
 
 void Canvas::setStrokeStyle(Qt::PenStyle style) {
   strokeStyle_ = style;
+  if (scene_) // the Bezier tool reads it from here
+    scene_->setProperty("strokeStyle", static_cast<int>(style));
   if (isSelectionTool())
     restyleSelection(QString(), [style](Style &s) {
       if (s.takesStrokeStyle)
@@ -2232,6 +2248,7 @@ void Canvas::zoomOut() { applyZoom(1.0 / ZOOM_FACTOR); }
 void Canvas::zoomReset() {
   // Stay on what is being looked at.
   const QPointF center = mapToScene(viewport()->rect().center());
+  updateRoom();
   resetTransform();
   centerOn(center);
   currentZoom_ = 1.0;
@@ -2243,6 +2260,7 @@ void Canvas::zoomReset() {
 }
 
 void Canvas::fitRectInView(const QRectF &rect) {
+  updateRoom(rect);
   fitInView(rect, Qt::KeepAspectRatio);
   // fitInView changes the view transform behind applyZoom's back: resync
   // the zoom level (label and min/max limits) and the handle sizes.
@@ -2262,6 +2280,7 @@ void Canvas::applyZoom(double factor) {
     return;
   currentZoom_ = newZoom;
   scale(factor, factor);
+  scheduleRoomUpdate();
   emit zoomChanged(currentZoom_ * 100.0);
   // Keep transform handles at a constant on-screen size after zooming.
   updateTransformHandles();
@@ -2295,8 +2314,8 @@ void Canvas::wheelEvent(QWheelEvent *event) {
 
 void Canvas::toggleGrid() {
   showGrid_ = !showGrid_;
+  resetCachedContent();
   viewport()->update();
-  scene_->invalidate(scene_->sceneRect(), QGraphicsScene::BackgroundLayer);
   emit gridVisibilityChanged(showGrid_);
 }
 
@@ -3064,6 +3083,7 @@ void Canvas::drawForeground(QPainter *painter, const QRectF &rect) {
 
   drawArea(painter);
   drawConnectorOverlay(painter);
+  drawFound(painter);
 
   if (showRuler_) {
     drawRuler(painter, rect);
@@ -3247,8 +3267,11 @@ QPointF Canvas::calculateSmartDuplicateOffset() const {
                              gridSize);
   qreal offsetY = gridSize;
 
-  // If the offset would go beyond scene width, move down instead
-  if (boundingRect.right() + offsetX > scene_->sceneRect().right()) {
+  // If the copy would leave the page (or the view), move down instead
+  const qreal edge =
+      pageFixed_ ? scene_->sceneRect().right()
+                 : mapToScene(viewport()->rect()).boundingRect().right();
+  if (boundingRect.right() + offsetX > edge) {
     offsetX = gridSize;
     offsetY = std::max(gridSize,
                        std::ceil(boundingRect.height() / gridSize) * gridSize +
@@ -3317,12 +3340,15 @@ void Canvas::deleteSelectedItems() {
   settleSelectionDrag();
   if (!scene_)
     return;
+  deleteItems(scene_->selectedItems());
+}
+
+void Canvas::deleteItems(const QList<QGraphicsItem *> &items) {
   clearTransformHandles();
-  // Copy the list to avoid modifying while iterating
-  QList<QGraphicsItem *> selectedItems =
-      withConnectedWires(withLabels(scene_->selectedItems()));
+  // A copy, since the selection changes along the way
+  const QList<QGraphicsItem *> doomed = withConnectedWires(withLabels(items));
   auto composite = std::make_unique<CompositeAction>();
-  for (QGraphicsItem *item : selectedItems) {
+  for (QGraphicsItem *item : doomed) {
     if (!item)
       continue;
     if (item != eraserPreview_ && item != backgroundImage_ &&
@@ -3650,7 +3676,7 @@ bool Canvas::saveProjectTo(const QString &fileName, bool interactive) {
   showBusySpinner(tr("Saving project…"));
   ProjectSerializer::SaveStatus status;
   const bool saved = ProjectSerializer::saveProject(
-      fileName, scene_, itemStore(), layerManager_, scene_->sceneRect(),
+      fileName, scene_, itemStore(), layerManager_, documentRect(),
       backgroundColor_, options, &status);
   hideBusySpinner();
   if (!saved) {
@@ -3666,7 +3692,8 @@ bool Canvas::saveProjectTo(const QString &fileName, bool interactive) {
     return false;
   }
   currentFilePath_ = fileName;
-  RecentFilesManager::instance().addRecentFile(fileName);
+  if (!unattended_)
+    RecentFilesManager::instance().addRecentFile(fileName);
   emit documentSaved();
   return true;
 }
@@ -3713,7 +3740,7 @@ bool Canvas::loadProjectFile(const QString &fileName, bool addToRecentFiles,
                      extras.backgroundImageVisible);
     }
     viewport()->update();
-    if (addToRecentFiles)
+    if (addToRecentFiles && !unattended_)
       RecentFilesManager::instance().addRecentFile(fileName);
     // The old document's history is meaningless now; drop it so undo can
     // never interleave actions across documents.
@@ -3736,14 +3763,14 @@ bool Canvas::loadProjectFile(const QString &fileName, bool addToRecentFiles,
   hideBusySpinner();
   if (loaded && !extras.warnings.isEmpty()) {
     extras.warnings.removeDuplicates();
-    QMessageBox::warning(this, tr("Project Opened With Problems"),
-                         extras.warnings.join(QLatin1Char('\n')));
+    reportProblem(tr("Project Opened With Problems"),
+                  extras.warnings.join(QLatin1Char('\n')));
   }
   if (!loaded) {
-    QMessageBox::warning(this, tr("Open Failed"),
-                         loadError.isEmpty()
-                             ? tr("Could not open project: %1").arg(fileName)
-                             : loadError);
+    reportProblem(tr("Open Failed"),
+                  loadError.isEmpty()
+                      ? tr("Could not open project: %1").arg(fileName)
+                      : loadError);
   }
   return loaded;
 }
@@ -4419,7 +4446,8 @@ void Canvas::drawCurvedArrow(const QPointF &start, const QPointF &end,
   QPainterPath path = curvedArrowPath(start, end, modifiers, arrowSize);
 
   auto *pathItem = new QGraphicsPathItem(path);
-  pathItem->setPen(currentPen_);
+  pathItem->setPen(shapePen());
+  pathItem->setData(AppConstants::CurveDataKey, true);
   pathItem->setBrush(Qt::NoBrush);
   pathItem->setFlags(QGraphicsItem::ItemIsSelectable |
                      QGraphicsItem::ItemIsMovable);
@@ -5000,7 +5028,8 @@ void Canvas::mousePressEvent(QMouseEvent *event) {
     tempShapeItem_ = di;
   } break;
   case Rectangle: {
-    auto ri = new QGraphicsRectItem(QRectF(startPoint_, startPoint_));
+    auto ri = new BoxItem(QRectF(startPoint_, startPoint_));
+    ri->setCornerRadius(newCornerRadius());
     ri->setPen(shapePen());
     ri->setBrush(newShapeBrush());
     ri->setFlags(QGraphicsItem::ItemIsSelectable |
@@ -5042,7 +5071,8 @@ void Canvas::mousePressEvent(QMouseEvent *event) {
         curvedArrowManualFlip_);
 
     auto *pi = new QGraphicsPathItem();
-    pi->setPen(currentPen_);
+    pi->setPen(shapePen());
+    pi->setData(AppConstants::CurveDataKey, true);
     pi->setBrush(Qt::NoBrush);
     pi->setFlags(QGraphicsItem::ItemIsSelectable |
                  QGraphicsItem::ItemIsMovable);
@@ -5335,6 +5365,18 @@ void Canvas::mouseMoveEvent(QMouseEvent *event) {
   }
 }
 
+void Canvas::selectWhatWasDrawn() {
+  const ItemId id = lastDrawn_;
+  emit selectToolWanted();
+  if (currentShape_ != Selection)
+    setShape(QStringLiteral("Selection"));
+  QGraphicsItem *item = itemStore() ? itemStore()->item(id) : nullptr;
+  if (!item)
+    return;
+  scene_->clearSelection();
+  item->setSelected(true);
+}
+
 void Canvas::mouseReleaseEvent(QMouseEvent *event) {
   if (!event)
     return;
@@ -5383,6 +5425,16 @@ void Canvas::mouseReleaseEvent(QMouseEvent *event) {
   // Clear snap guides on release
   hasActiveSnap_ = false;
   viewport()->update();
+
+  lastDrawn_ = ItemId();
+  const bool oneShape = currentShape_ == Rectangle ||
+                        currentShape_ == Diamond || currentShape_ == Circle ||
+                        currentShape_ == Line || currentShape_ == Arrow ||
+                        currentShape_ == CurvedArrow;
+  const auto handOver = qScopeGuard([this, oneShape]() {
+    if (oneShape && returnToSelect_ && lastDrawn_.isValid())
+      selectWhatWasDrawn();
+  });
 
   if (isAreaTool()) {
     areaRelease(ep);
@@ -6846,7 +6898,7 @@ void Canvas::contextMenuEvent(QContextMenuEvent *event) {
     connect(groupAction, &QAction::triggered, this,
             &Canvas::groupSelectedItems);
     QAction *ungroupAction = contextMenu.addAction("Ungroup");
-    ungroupAction->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_G));
+    ungroupAction->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_U));
     ungroupAction->setEnabled(std::any_of(
         menuSelection.cbegin(), menuSelection.cend(), [](QGraphicsItem *item) {
           return item->type() == QGraphicsItemGroup::Type &&
@@ -6885,20 +6937,19 @@ void Canvas::contextMenuEvent(QContextMenuEvent *event) {
 
     contextMenu.addSeparator();
 
-    QAction *exportSVGAction = contextMenu.addAction("Export Selection as SVG");
-    QAction *exportPNGAction = contextMenu.addAction("Export Selection as PNG");
-    QAction *exportJPGAction = contextMenu.addAction("Export Selection as JPG");
-    QAction *exportWebPAction =
-        contextMenu.addAction("Export Selection as WebP");
-    QAction *exportTIFFAction =
-        contextMenu.addAction("Export Selection as TIFF");
+    QMenu *exportMenu = contextMenu.addMenu("Export Selection");
+    QAction *exportSVGAction = exportMenu->addAction("As SVG...");
+    QAction *exportPNGAction = exportMenu->addAction("As PNG...");
+    QAction *exportJPGAction = exportMenu->addAction("As JPG...");
+    QAction *exportWebPAction = exportMenu->addAction("As WebP...");
+    QAction *exportTIFFAction = exportMenu->addAction("As TIFF...");
 
 #ifdef HAVE_QT_SVG
     connect(exportSVGAction, &QAction::triggered, this,
             &Canvas::exportSelectionToSVG);
 #else
     exportSVGAction->setEnabled(false);
-    exportSVGAction->setText("Export Selection as SVG (requires Qt SVG)");
+    exportSVGAction->setText("As SVG (requires Qt SVG)");
 #endif
     connect(exportPNGAction, &QAction::triggered, this,
             &Canvas::exportSelectionToPNG);
@@ -6910,7 +6961,7 @@ void Canvas::contextMenuEvent(QContextMenuEvent *event) {
             &Canvas::exportSelectionToTIFF);
 
     QAction *exportSingleAction =
-        contextMenu.addAction("Export Element (Lossless)...");
+        exportMenu->addAction("One Element (Lossless)...");
     connect(exportSingleAction, &QAction::triggered, this,
             &Canvas::exportSingleElementToPNG);
 
@@ -8301,8 +8352,8 @@ void Canvas::restyleSelection(
       style.pen = line->pen();
     else
       return false;
-    // Outlines drawn by the shape tools. Paths (freehand, curved arrows)
-    // and the heads of straight arrows stay solid.
+    // Outlines drawn by the shape tools, and curves. Freehand strokes and the
+    // heads of straight arrows stay solid.
     bool arrowHead = false;
     if (dynamic_cast<QGraphicsPolygonItem *>(item) && item->parentItem())
       for (QGraphicsItem *sibling : item->parentItem()->childItems())
@@ -8315,6 +8366,10 @@ void Canvas::restyleSelection(
     style.takesFill =
         style.takesStrokeStyle && !dynamic_cast<QGraphicsLineItem *>(item);
     style.highlighter = item->data(AppConstants::HighlighterDataKey).toBool();
+    if (item->data(AppConstants::CurveDataKey).toBool())
+      style.takesStrokeStyle = true;
+    if (const auto *box = dynamic_cast<BoxItem *>(item))
+      style.corner = box->cornerRadius();
     return true;
   };
   const QPointer<Canvas> self(this);
@@ -8341,12 +8396,14 @@ void Canvas::restyleSelection(
     else if (auto *shape = dynamic_cast<QAbstractGraphicsShapeItem *>(item)) {
       shape->setPen(style.pen);
       shape->setBrush(style.brush);
+      if (auto *box = dynamic_cast<BoxItem *>(item); box && style.corner >= 0)
+        box->setCornerRadius(style.corner);
     } else if (auto *line = dynamic_cast<QGraphicsLineItem *>(item))
       line->setPen(style.pen);
   };
   auto same = [](const Style &a, const Style &b) {
     return a.pen == b.pen && a.brush == b.brush && a.text == b.text &&
-           a.picture == b.picture;
+           a.picture == b.picture && a.corner == b.corner;
   };
 
   // Every styleable part of the selection, looking into groups. Wires keep
@@ -8883,7 +8940,8 @@ void Canvas::applyScanDocumentToSelection() {
   if (dialog.target() == ScanDocumentDialog::WholeCanvas) {
     // Flatten the entire visible canvas to a raster image, apply filter,
     // place result as a new pixmap item
-    QRectF sr = scene_->sceneRect();
+    QRectF sr = pageFixed_ ? scene_->sceneRect()
+                           : visibleBounds(documentItems()).toAlignedRect();
     if (sr.isEmpty())
       sr = scene_->itemsBoundingRect();
     if (sr.isEmpty())
@@ -8978,7 +9036,8 @@ void Canvas::applyColorCurvesToSelection() {
   opts.contrast = dialog.contrast();
 
   if (dialog.target() == ColorCurvesDialog::WholeCanvas) {
-    QRectF sr = scene_->sceneRect();
+    QRectF sr = pageFixed_ ? scene_->sceneRect()
+                           : visibleBounds(documentItems()).toAlignedRect();
     if (sr.isEmpty())
       sr = scene_->itemsBoundingRect();
     if (sr.isEmpty())

@@ -12,6 +12,7 @@
 #include "attachments.h"
 #include "canvas.h"
 #include "raster_layer_item.h"
+#include "search_bar.h"
 #include "transform_handle_item.h"
 #include "wire_item.h"
 #include <QMimeData>
@@ -97,12 +98,16 @@ void Canvas::placeRegionBar() {
 
 void Canvas::scrollContentsBy(int dx, int dy) {
   QGraphicsView::scrollContentsBy(dx, dy);
+  scheduleRoomUpdate();
   if (hasArea())
     placeRegionBar(); // (the scroll also dragged the bar along)
 }
 
 void Canvas::resizeEvent(QResizeEvent *event) {
   QGraphicsView::resizeEvent(event);
+  scheduleRoomUpdate();
+  if (findBar_ && findBar_->isVisible())
+    findBar_->positionInParent();
   if (hasArea())
     placeRegionBar();
 }

@@ -7,6 +7,7 @@
 #ifdef HAVE_QT_PDF
 
 #include "../core/app_constants.h"
+#include "../core/box_item.h"
 #include "../core/fill_utils.h"
 #include "../core/item_store.h"
 #include "../tools/tool.h"
@@ -14,7 +15,7 @@
 #include "item_painting.h"
 #include "latex_text_item.h"
 #include "mermaid_text_item.h"
-#include "pdf_search_bar.h"
+#include "search_bar.h"
 #include "text_on_path_item.h"
 #include "transform_handle_item.h"
 #include <QApplication>
@@ -193,8 +194,10 @@ struct PdfViewer::Style {
   bool highlighter = false;
   bool strokeStyleable = false; ///< can be dashed or dotted
   bool fillable = false;
+  qreal corner = -1; ///< corner radius of a box; -1 for others
   bool operator==(const Style &o) const {
-    return pen == o.pen && brush == o.brush && text == o.text;
+    return pen == o.pen && brush == o.brush && text == o.text &&
+           corner == o.corner;
   }
 };
 
@@ -389,13 +392,12 @@ PdfViewer::PdfViewer(QWidget *parent)
   connect(searchTimer_, &QTimer::timeout, this, &PdfViewer::searchSomePages);
 
   // Initialize search bar
-  searchBar_ = new PdfSearchBar(viewport());
-  connect(searchBar_, &PdfSearchBar::searchTextChanged, this,
+  searchBar_ = new SearchBar(tr("Find in PDF…"), viewport());
+  connect(searchBar_, &SearchBar::searchTextChanged, this,
           &PdfViewer::performSearch);
-  connect(searchBar_, &PdfSearchBar::findNext, this, &PdfViewer::findNext);
-  connect(searchBar_, &PdfSearchBar::findPrevious, this,
-          &PdfViewer::findPrevious);
-  connect(searchBar_, &PdfSearchBar::closed, this, &PdfViewer::closeSearch);
+  connect(searchBar_, &SearchBar::findNext, this, &PdfViewer::findNext);
+  connect(searchBar_, &SearchBar::findPrevious, this, &PdfViewer::findPrevious);
+  connect(searchBar_, &SearchBar::closed, this, &PdfViewer::closeSearch);
 }
 
 PdfViewer::~PdfViewer() {
@@ -762,6 +764,8 @@ void PdfViewer::restyleSelection(const QString &kind,
     else if (auto *shape = dynamic_cast<QAbstractGraphicsShapeItem *>(item)) {
       style.pen = shape->pen();
       style.brush = shape->brush();
+      if (const auto *box = dynamic_cast<BoxItem *>(item))
+        style.corner = box->cornerRadius();
     } else if (auto *line = dynamic_cast<QGraphicsLineItem *>(item))
       style.pen = line->pen();
     else
@@ -776,6 +780,8 @@ void PdfViewer::restyleSelection(const QString &kind,
     else if (auto *shape = dynamic_cast<QAbstractGraphicsShapeItem *>(item)) {
       shape->setPen(style.pen);
       shape->setBrush(style.brush);
+      if (auto *box = dynamic_cast<BoxItem *>(item); box && style.corner >= 0)
+        box->setCornerRadius(style.corner);
     } else if (auto *line = dynamic_cast<QGraphicsLineItem *>(item))
       line->setPen(style.pen);
   };
@@ -798,6 +804,8 @@ void PdfViewer::restyleSelection(const QString &kind,
                            dynamic_cast<QGraphicsLineItem *>(item));
         style.fillable =
             style.strokeStyleable && !dynamic_cast<QGraphicsLineItem *>(item);
+        if (item->data(AppConstants::CurveDataKey).toBool())
+          style.strokeStyleable = true;
         if (read(item, style)) {
           parts.append({id, item, style, style});
         } else {
@@ -880,6 +888,15 @@ void PdfViewer::setFilledShapes(bool filled) {
     return;
   fillShapes_ = filled;
   applyShapeFill();
+}
+
+void PdfViewer::setRoundedCorners(bool rounded) {
+  const qreal radius = rounded ? BoxItem::kRounded : 0.0;
+  scene_->setProperty("cornerRadius", radius);
+  restyleSelection(QString(), [radius](Style &style) {
+    if (style.corner >= 0)
+      style.corner = radius;
+  });
 }
 
 void PdfViewer::setShapeFillColor(const QColor &color) {

@@ -14,6 +14,7 @@
 #include "../widgets/text_on_path_item.h"
 #include "../widgets/wire_item.h"
 #include "app_constants.h"
+#include "box_item.h"
 #include "item_store.h"
 #include "layer.h"
 #include "raster_surface.h"
@@ -516,6 +517,8 @@ QJsonObject ProjectSerializer::serializeItem(QGraphicsItem *item,
     obj["pathElements"] = serializePath(pathItem->path());
     if (pathItem->data(AppConstants::HighlighterDataKey).toBool())
       obj["highlighter"] = true;
+    if (pathItem->data(AppConstants::CurveDataKey).toBool())
+      obj["curve"] = true;
   } else if (auto *rectItem = dynamic_cast<QGraphicsRectItem *>(item)) {
     obj["type"] = "rect";
     obj["pen"] = serializePen(rectItem->pen());
@@ -525,6 +528,8 @@ QJsonObject ProjectSerializer::serializeItem(QGraphicsItem *item,
     obj["ry"] = r.y();
     obj["rw"] = r.width();
     obj["rh"] = r.height();
+    if (const qreal radius = BoxItem::radiusOf(rectItem); radius > 0)
+      obj["cornerRadius"] = radius;
   } else if (auto *ellipseItem = dynamic_cast<QGraphicsEllipseItem *>(item)) {
     obj["type"] = "ellipse";
     obj["pen"] = serializePen(ellipseItem->pen());
@@ -750,11 +755,14 @@ QGraphicsItem *ProjectSerializer::deserializeItem(const QJsonObject &obj,
     pathItem->setBrush(deserializeBrush(obj["brush"].toObject()));
     if (obj["highlighter"].toBool())
       pathItem->setData(AppConstants::HighlighterDataKey, true);
+    if (obj["curve"].toBool())
+      pathItem->setData(AppConstants::CurveDataKey, true);
     item = pathItem;
   } else if (type == "rect") {
     QRectF r(obj["rx"].toDouble(), obj["ry"].toDouble(), obj["rw"].toDouble(),
              obj["rh"].toDouble());
-    auto *rectItem = new QGraphicsRectItem(r);
+    auto *rectItem = new BoxItem(r);
+    rectItem->setCornerRadius(obj["cornerRadius"].toDouble());
     rectItem->setPen(deserializePen(obj["pen"].toObject()));
     rectItem->setBrush(deserializeBrush(obj["brush"].toObject()));
     item = rectItem;

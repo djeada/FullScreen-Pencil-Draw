@@ -97,7 +97,7 @@ bool AutoSaveManager::performAutoSave() {
   ProjectSerializer::SaveStatus status;
   QGraphicsScene *scene = canvas_->scene();
   const QByteArray data = ProjectSerializer::serializeProject(
-      canvas_->itemStore(), canvas_->layerManager(), scene->sceneRect(),
+      canvas_->itemStore(), canvas_->layerManager(), canvas_->documentRect(),
       canvas_->backgroundColor(), options, &status);
   if (!status.ok()) {
     emit autoSaveFailed(status.message);

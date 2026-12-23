@@ -9,8 +9,10 @@
 #include "../src/widgets/architecture_elements.h"
 #include "../src/widgets/attachments.h"
 #include "../src/widgets/canvas.h"
+#include "../src/widgets/command_palette.h"
 #include "../src/widgets/latex_text_item.h"
 #include "../src/widgets/raster_layer_item.h"
+#include "../src/widgets/search_bar.h"
 #include "../src/widgets/transform_handle_item.h"
 #include <QApplication>
 #include <QClipboard>
@@ -19,8 +21,10 @@
 #include <QGraphicsPixmapItem>
 #include <QGraphicsProxyWidget>
 #include <QGraphicsScene>
+#include <QLineEdit>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QScrollBar>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
@@ -1422,6 +1426,251 @@ private slots:
                  ->sceneBoundingRect()
                  .size(),
              QSizeF(400, 300));
+  }
+
+  void aDrawingWithoutAPageHasNoEdges() {
+    Canvas canvas;
+    show(canvas);
+    canvas.setShape("Rectangle");
+    drag(canvas, QPointF(20, 20), QPointF(120, 120));
+    QApplication::processEvents();
+    // What is drawn in the corner can be put in the middle ...
+    canvas.centerOn(QPointF(70, 70));
+    QApplication::processEvents();
+    QVERIFY(near(canvas.mapToScene(canvas.viewport()->rect().center()),
+                 QPointF(70, 70), 2));
+    // ... and the drawing can go on to the left of it, as far as one likes.
+    for (int i = 0; i < 40; ++i) {
+      canvas.horizontalScrollBar()->setValue(
+          canvas.horizontalScrollBar()->value() - 200);
+      QApplication::processEvents();
+    }
+    const QPointF far = canvas.mapToScene(canvas.viewport()->rect().center());
+    QVERIFY2(far.x() < -7000, qPrintable(QString::number(far.x())));
+    drag(canvas, far, far + QPointF(80, 60));
+    QCOMPARE(itemsOfType<QGraphicsRectItem>(canvas).size(), 2);
+    canvas.zoomToFit();
+    const QRect view = canvas.viewport()->rect();
+    QVERIFY(view.contains(canvas.mapFromScene(far)));
+    QVERIFY(view.contains(canvas.mapFromScene(QPointF(120, 120))));
+    QVERIFY(canvas.documentRect().contains(far));
+  }
+
+  void aPageKeepsItsEdges() {
+    Canvas canvas;
+    show(canvas);
+    canvas.newCanvas(2000, 1500, Qt::white);
+    QApplication::processEvents();
+    QCOMPARE(canvas.sceneRect(), QRectF(0, 0, 2000, 1500));
+    QCOMPARE(canvas.documentRect(), QRectF(0, 0, 2000, 1500));
+  }
+
+  void scrollingDoesNotMakeTheViewJump() {
+    Canvas canvas;
+    show(canvas);
+    canvas.centerOn(1000, 800);
+    QApplication::processEvents();
+    QPointF expected = canvas.mapToScene(QPoint(0, 0));
+    for (int i = 0; i < 60; ++i) {
+      canvas.horizontalScrollBar()->setValue(
+          canvas.horizontalScrollBar()->value() + 70);
+      expected += QPointF(70, 0);
+      QApplication::processEvents(); // the limits may move here
+      QVERIFY2(near(canvas.mapToScene(QPoint(0, 0)), expected, 1.5),
+               qPrintable(QString::number(i)));
+    }
+  }
+
+  void cornersCanBeRounded() {
+    QTemporaryDir dir;
+    Canvas canvas;
+    show(canvas);
+    canvas.toggleRoundedCorners();
+    QVERIFY(canvas.isRoundedCorners());
+    canvas.setShape("Rectangle");
+    drag(canvas, QPointF(100, 100), QPointF(300, 200));
+    drag(canvas, QPointF(400, 100), QPointF(600, 200));
+    // Nothing is drawn in the very corner, but the sides are where they were.
+    canvas.scene()->clearSelection();
+    QImage now = snapshot(canvas, QRectF(90, 90, 520, 120));
+    const auto inked = [&now](int x, int y) {
+      return now.pixelColor(x - 90, y - 90) != now.pixelColor(110, 60);
+    };
+    QVERIFY(!inked(101, 101));
+    QVERIFY(inked(200, 100));
+
+    // An arrow finds the box as before.
+    canvas.setArrowTool();
+    drag(canvas, QPointF(200, 150), QPointF(500, 150));
+    QVERIFY(near(arrowLine(canvas).p1(), QPointF(300, 150)));
+
+    // With boxes selected, the switch changes them, and undo brings it back.
+    canvas.setShape("Selection");
+    canvas.selectAll();
+    canvas.toggleRoundedCorners();
+    QVERIFY(!canvas.isRoundedCorners());
+    canvas.scene()->clearSelection();
+    now = snapshot(canvas, QRectF(90, 90, 520, 120));
+    QVERIFY(inked(100, 100));
+    canvas.undoLastAction();
+    canvas.scene()->clearSelection();
+    now = snapshot(canvas, QRectF(90, 90, 520, 120));
+    QVERIFY(!inked(101, 101));
+
+    const QString file = dir.filePath("round.fspd");
+    QVERIFY(canvas.saveProjectTo(file, false));
+    Canvas other;
+    show(other);
+    QVERIFY(other.loadProjectFile(file, false));
+    QCOMPARE(snapshot(other, QRectF(90, 90, 520, 120)), now);
+  }
+
+  void curvedArrowsCanBeDashed() {
+    Canvas canvas;
+    show(canvas);
+    canvas.setStrokeStyle(Qt::DashLine);
+    canvas.setCurvedArrowTool();
+    drag(canvas, QPointF(100, 300), QPointF(400, 200));
+    const auto curves = itemsOfType<QGraphicsPathItem>(canvas);
+    QCOMPARE(curves.size(), 1);
+    QCOMPARE(curves.first()->pen().style(), Qt::CustomDashLine);
+    canvas.setShape("Selection");
+    canvas.selectAll();
+    canvas.setStrokeStyle(Qt::SolidLine);
+    QCOMPARE(curves.first()->pen().style(), Qt::SolidLine);
+  }
+
+  void textIsFoundWhereverItIs() {
+    Canvas canvas;
+    show(canvas);
+    canvas.setShape("Rectangle");
+    drag(canvas, QPointF(100, 100), QPointF(260, 180));
+    canvas.setShape("Selection");
+    canvas.scene()->clearSelection();
+    doubleClick(canvas, QPointF(180, 140));
+    QVERIFY(finishTyping(canvas, "Pay the invoice"));
+    canvas.placeElementAt("database", QPointF(4000, 3000));
+    canvas.renameElement(canvas.scene()->selectedItems().value(0), "Invoices");
+    canvas.scene()->clearSelection();
+    canvas.openFind();
+    auto *bar = canvas.findChild<SearchBar *>();
+    auto *input = canvas.findChild<QLineEdit *>();
+    QVERIFY(bar && bar->isVisible() && input);
+    const auto sees = [&canvas](const QPointF &at) {
+      return canvas.viewport()->rect().contains(canvas.mapFromScene(at));
+    };
+    input->setText("INVOICE");
+    QVERIFY(sees(QPointF(180, 140)));
+    QTest::keyClick(input, Qt::Key_Return);
+    QVERIFY(sees(QPointF(4000, 3000))); // far outside what was in view
+    QVERIFY(!sees(QPointF(180, 140)));
+    QTest::keyClick(input, Qt::Key_Return); // round to the first again
+    QVERIFY(sees(QPointF(180, 140)));
+    QTest::keyClick(input, Qt::Key_Return, Qt::ShiftModifier);
+    QVERIFY(sees(QPointF(4000, 3000)));
+    // Undoing what was found away is no problem.
+    canvas.undoLastAction();
+    canvas.undoLastAction();
+    QTest::keyClick(input, Qt::Key_Return);
+    QVERIFY(sees(QPointF(180, 140)));
+    QTest::keyClick(input, Qt::Key_Escape);
+    QVERIFY(!bar->isVisible());
+  }
+
+  void commandsAreFoundByWords() {
+    const PaletteCommand align{"Align Items...", "Edit > Arrange", "", {}};
+    const PaletteCommand grid{"Snap to Grid", "View", "Shift+G", {}};
+    const PaletteCommand show{"Show Grid", "View", "G", {}};
+    QVERIFY(CommandPalette::score(align, "ali") > 0);
+    QVERIFY(CommandPalette::score(align, "items align") > 0);
+    QVERIFY(CommandPalette::score(align, "arrange") > 0);
+    QCOMPARE(CommandPalette::score(align, "align grid"), 0);
+    QVERIFY(CommandPalette::score(grid, "snap") >
+            CommandPalette::score(show, "view"));
+    QVERIFY(CommandPalette::score(show, "") > 0);
+    const PaletteCommand pen{"Freehand draw", "Tool", "P", {}, "Pen"};
+    const PaletteCommand open{"Open...", "File", "Ctrl+O", {}};
+    QVERIFY(CommandPalette::score(pen, "pen") >
+            CommandPalette::score(open, "pen"));
+
+    bool ran = false;
+    CommandPalette palette(
+        {align, {"Snap to Grid", "View", "", [&ran]() { ran = true; }}});
+    auto *input = palette.findChild<QLineEdit *>();
+    QTest::keyClicks(input, "grid");
+    QTest::keyClick(input, Qt::Key_Return);
+    QCOMPARE(palette.result(), int(QDialog::Accepted));
+    palette.chosen()();
+    QVERIFY(ran);
+  }
+
+  void drawingCanEndWithTheShapeSelected() {
+    Canvas canvas;
+    show(canvas);
+    canvas.setReturnToSelect(true);
+    canvas.setShape("Rectangle");
+    drag(canvas, QPointF(100, 100), QPointF(200, 180));
+    QCOMPARE(canvas.scene()->selectedItems().size(), 1);
+    // The next drag moves it instead of drawing another.
+    drag(canvas, QPointF(125, 100), QPointF(225, 100)); // not by a handle
+    QCOMPARE(itemsOfType<QGraphicsRectItem>(canvas).size(), 1);
+    QVERIFY(near(itemsOfType<QGraphicsRectItem>(canvas)
+                     .first()
+                     ->sceneBoundingRect()
+                     .center(),
+                 QPointF(250, 140), 3));
+    canvas.setArrowTool();
+    drag(canvas, QPointF(300, 400), QPointF(400, 400));
+    QCOMPARE(canvas.scene()->selectedItems().size(), 1);
+    // A click that draws nothing leaves the tool alone.
+    canvas.setShape("Rectangle");
+    canvas.scene()->clearSelection();
+    drag(canvas, QPointF(500, 500), QPointF(500, 500));
+    drag(canvas, QPointF(500, 500), QPointF(560, 560));
+    QCOMPARE(itemsOfType<QGraphicsRectItem>(canvas).size(), 2);
+    // Strokes go on as before.
+    canvas.setPenTool();
+    drag(canvas, QPointF(600, 100), QPointF(650, 150));
+    drag(canvas, QPointF(600, 200), QPointF(650, 250));
+    QCOMPARE(itemsOfType<QGraphicsPathItem>(canvas).size(), 2);
+  }
+
+  void tidyingADiagram() {
+    Canvas canvas;
+    show(canvas);
+    canvas.setShape("Rectangle");
+    drag(canvas, QPointF(330, 40), QPointF(430, 100));  // top
+    drag(canvas, QPointF(100, 260), QPointF(200, 320)); // children, uneven
+    drag(canvas, QPointF(420, 310), QPointF(520, 370));
+    canvas.setArrowTool();
+    drag(canvas, QPointF(380, 70), QPointF(150, 290));
+    drag(canvas, QPointF(380, 70), QPointF(470, 340));
+    canvas.setShape("Selection");
+    canvas.scene()->clearSelection();
+    const auto middles = [&canvas]() {
+      QList<QPointF> at;
+      for (QGraphicsRectItem *box : itemsOfType<QGraphicsRectItem>(canvas))
+        at.append(box->sceneBoundingRect().center());
+      return at;
+    };
+    const QList<QPointF> before = middles();
+    canvas.tidyDiagram();
+    const QList<QPointF> after = middles();
+    QCOMPARE(after[1].y(), after[2].y());
+    QVERIFY(after[1].x() < after[2].x()); // left stays left
+    QVERIFY(qAbs(after[0].x() - (after[1].x() + after[2].x()) / 2) <= 1);
+    // The arrows have come along.
+    const QList<QGraphicsItem *> all = canvas.scene()->items();
+    for (QGraphicsItemGroup *arrow : itemsOfType<QGraphicsItemGroup>(canvas)) {
+      const Attachments::Ends ends = Attachments::endsOf(arrow, all);
+      QVERIFY(ends.from && ends.to);
+    }
+    canvas.undoLastAction();
+    QCOMPARE(middles(), before);
+    // Without arrows there is nothing to go by.
+    Canvas empty;
+    show(empty);
+    QVERIFY(!empty.tidyDiagram(std::nullopt));
   }
 };
 

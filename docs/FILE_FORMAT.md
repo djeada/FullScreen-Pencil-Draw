@@ -72,8 +72,8 @@ transform` and, when set, `rotation scale originX originY locked`.
 
 | `type` | Editable as | Payload |
 |---|---|---|
-| `path` | vector path | `pen`, `brush`, `fillRule`, `pathElements` (+ `highlighter` for highlighter strokes; optional, ignored by older releases) |
-| `rect`, `ellipse` | vector shape | `pen`, `brush`, `rx ry rw rh` (+ `startAngle spanAngle`) |
+| `path` | vector path | `pen`, `brush`, `fillRule`, `pathElements` (+ `highlighter` for highlighter strokes, `curve` for curved arrows and Bezier paths, which can be dashed; optional, ignored by older releases) |
+| `rect`, `ellipse` | vector shape | `pen`, `brush`, `rx ry rw rh` (+ `startAngle spanAngle`; `cornerRadius` for rounded `rect`s; optional, ignored by older releases) |
 | `line` | vector line | `pen`, `x1 y1 x2 y2` |
 | `polygon` | vector polygon | `pen`, `brush`, `fillRule`, `points` |
 | `group` | group (arrows, user groups) | `children` (group-local items) |

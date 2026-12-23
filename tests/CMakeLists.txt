@@ -38,13 +38,15 @@ set(CORE_HEADERS
     ../src/core/project_serializer.h
 )
 
+# Compiled once for all the tests below that need them
+add_library(core_test_objects OBJECT ${CORE_SOURCES} ${CORE_HEADERS})
+target_include_directories(core_test_objects PUBLIC ../src/core ../src/widgets)
+target_link_libraries(core_test_objects PUBLIC Qt${QT_VERSION_MAJOR}::Widgets)
+
 # ItemStore tests
 add_executable(test_item_store
     test_item_store.cpp
-    ${CORE_SOURCES}
-    ${CORE_HEADERS}
-    ../src/widgets/latex_text_item.h
-    ../src/widgets/text_on_path_item.h
+    $<TARGET_OBJECTS:core_test_objects>
 )
 
 target_include_directories(test_item_store PRIVATE
@@ -68,10 +70,7 @@ add_test(NAME TestItemStore COMMAND test_item_store)
 # ProjectSerializer tests
 add_executable(test_project_serializer
     test_project_serializer.cpp
-    ${CORE_SOURCES}
-    ${CORE_HEADERS}
-    ../src/widgets/latex_text_item.h
-    ../src/widgets/text_on_path_item.h
+    $<TARGET_OBJECTS:core_test_objects>
 )
 
 target_include_directories(test_project_serializer PRIVATE
@@ -288,12 +287,7 @@ add_executable(test_transform_action
     ../src/core/transform_action.cpp
     ../src/core/transform_action.h
     ../src/core/action.h
-    ${CORE_SOURCES}
-    ${CORE_HEADERS}
-    ../src/widgets/latex_text_item.h
-    ../src/widgets/mermaid_text_item.cpp
-    ../src/widgets/mermaid_text_item.h
-    ../src/widgets/text_on_path_item.h
+    $<TARGET_OBJECTS:core_test_objects>
 )
 
 target_include_directories(test_transform_action PRIVATE
@@ -430,12 +424,7 @@ add_executable(test_undo_redo_manager
     ../src/core/undo_redo_manager.cpp
     ../src/core/undo_redo_manager.h
     ../src/core/action.h
-    ${CORE_SOURCES}
-    ${CORE_HEADERS}
-    ../src/widgets/latex_text_item.h
-    ../src/widgets/mermaid_text_item.cpp
-    ../src/widgets/mermaid_text_item.h
-    ../src/widgets/text_on_path_item.h
+    $<TARGET_OBJECTS:core_test_objects>
 )
 
 target_include_directories(test_undo_redo_manager PRIVATE
@@ -454,129 +443,22 @@ set_target_properties(test_undo_redo_manager PROPERTIES
 
 add_test(NAME TestUndoRedoManager COMMAND test_undo_redo_manager)
 
-# Canvas interaction tests
-set(CANVAS_TEST_SOURCES
-    ../src/core/action.cpp
-    ../src/core/auto_save_manager.cpp
-    ../src/core/brush_tip.cpp
-    ../src/core/document_exporter.cpp
-    ../src/core/fill_utils.cpp
-    ../src/core/image_filters.cpp
-    ../src/core/item_store.cpp
-    ../src/core/katex_renderer.cpp
-    ../src/core/layer.cpp
-    ../src/core/mermaid_renderer.cpp
-    ../src/core/pdf_document.cpp
-    ../src/core/pdf_overlay.cpp
-    ../src/core/project_serializer.cpp
-    ../src/core/raster_surface.cpp
-    ../src/core/recent_files_manager.cpp
-    ../src/core/recovery_store.cpp
-    ../src/core/region_ops.cpp
-    ../src/core/scene_controller.cpp
-    ../src/core/snap_engine.cpp
-    ../src/core/theme_manager.cpp
-    ../src/core/transform_action.cpp
-    ../src/core/undo_redo_manager.cpp
-    ../src/widgets/alignment_dialog.cpp
-    ../src/widgets/animated_button.cpp
-    ../src/widgets/architecture_elements.cpp
-    ../src/widgets/attachments.cpp
-    ../src/widgets/busy_spinner_overlay.cpp
-    ../src/widgets/canvas.cpp
-    ../src/widgets/canvas_area.cpp
-    ../src/widgets/canvas_connectors.cpp
-    ../src/widgets/canvas_diagram.cpp
-    ../src/widgets/canvas_image.cpp
-    ../src/widgets/color_curves_dialog.cpp
-    ../src/widgets/dock_title_bar.cpp
-    ../src/widgets/electronics_elements.cpp
-    ../src/widgets/element_factory.cpp
-    ../src/widgets/latex_text_item.cpp
-    ../src/widgets/layer_panel.cpp
-    ../src/widgets/page_thumbnail_panel.cpp
-    ../src/widgets/pdf_search_bar.cpp
-    ../src/widgets/pdf_viewer.cpp
-    ../src/widgets/mermaid_text_item.cpp
-    ../src/widgets/perspective_transform_dialog.cpp
-    ../src/widgets/region_bar.cpp
-    ../src/widgets/resize_canvas_dialog.cpp
-    ../src/widgets/rotation_dialog.cpp
-    ../src/widgets/scale_dialog.cpp
-    ../src/widgets/scan_document_dialog.cpp
-    ../src/widgets/side_tab_bar.cpp
-    ../src/widgets/text_on_path_item.cpp
-    ../src/widgets/transform_handle_item.cpp
-    ../src/widgets/wire_item.cpp
-    ../src/widgets/brush_preview.cpp
-    ../src/widgets/brush_stroke_item.cpp
-    ../src/widgets/raster_layer_item.cpp
-    ../src/widgets/element_bank_panel.cpp
-    ../src/widgets/tool_panel.cpp
-    ../src/windows/main_window.cpp
-    ../src/tools/arrow_tool.cpp
-    ../src/tools/bezier_tool.cpp
-    ../src/tools/circle_tool.cpp
-    ../src/tools/eraser_tool.cpp
-    ../src/tools/fill_tool.cpp
-    ../src/tools/highlighter_tool.cpp
-    ../src/tools/lasso_selection_tool.cpp
-    ../src/tools/line_tool.cpp
-    ../src/tools/mermaid_tool.cpp
-    ../src/tools/pan_tool.cpp
-    ../src/tools/pen_tool.cpp
-    ../src/tools/rectangle_tool.cpp
-    ../src/tools/selection_tool.cpp
-    ../src/tools/shape_tool.cpp
-    ../src/tools/text_on_path_tool.cpp
-    ../src/tools/text_tool.cpp
-    ../src/tools/tool.cpp
-    ../src/tools/tool_manager.cpp
-)
-
-add_executable(test_canvas_interaction
-    test_canvas_interaction.cpp
-    ${CANVAS_TEST_SOURCES}
-    ../resources/ui_icons.qrc
-    ../resources/resources.qrc
-)
-
-target_include_directories(test_canvas_interaction PRIVATE
-    ../src/core
-    ../src/widgets
-    ../src/tools
-    ../src/windows
-)
-
-target_link_libraries(test_canvas_interaction PRIVATE
-    Qt${QT_VERSION_MAJOR}::Widgets
-    Qt${QT_VERSION_MAJOR}::Test
-)
-
-if(HAVE_QT_SVG)
-    target_link_libraries(test_canvas_interaction PRIVATE
-        Qt${QT_VERSION_MAJOR}::Svg
+# Tests of the whole canvas and window, on the objects the app itself uses
+function(add_canvas_test target name)
+    add_executable(${target}
+        ${target}.cpp
+        ../resources/ui_icons.qrc
+        ../resources/resources.qrc
     )
-    target_compile_definitions(test_canvas_interaction PRIVATE HAVE_QT_SVG)
-endif()
-
-if(Qt${QT_VERSION_MAJOR}Pdf_FOUND)
-    target_link_libraries(test_canvas_interaction PRIVATE
-        Qt${QT_VERSION_MAJOR}::Pdf
+    target_link_libraries(${target} PRIVATE
+        app_objects
+        Qt${QT_VERSION_MAJOR}::Test
     )
-endif()
+    set_target_properties(${target} PROPERTIES AUTOMOC ON)
+    add_test(NAME ${name} COMMAND ${target})
+endfunction()
 
-if(HAVE_QT_WEBENGINE)
-    target_link_libraries(test_canvas_interaction PRIVATE
-        Qt${QT_VERSION_MAJOR}::WebEngineWidgets
-    )
-endif()
-
-set_target_properties(test_canvas_interaction PROPERTIES
-    AUTOMOC ON
-)
-
-add_test(NAME TestCanvasInteraction COMMAND test_canvas_interaction)
+add_canvas_test(test_canvas_interaction TestCanvasInteraction)
 
 # PdfPageCache tests (the cache only exists when Qt PDF is available)
 if(Qt${QT_VERSION_MAJOR}Pdf_FOUND)
@@ -609,8 +491,7 @@ endif()
 # Tiled raster engine tests
 add_executable(test_raster_surface
     test_raster_surface.cpp
-    ${CORE_SOURCES}
-    ${CORE_HEADERS}
+    $<TARGET_OBJECTS:core_test_objects>
 )
 target_include_directories(test_raster_surface PRIVATE
     ../src/core
@@ -627,8 +508,7 @@ add_test(NAME TestRasterSurface COMMAND test_raster_surface)
 # export fidelity
 add_executable(test_document_integrity
     test_document_integrity.cpp
-    ${CORE_SOURCES}
-    ${CORE_HEADERS}
+    $<TARGET_OBJECTS:core_test_objects>
     ../src/core/document_exporter.cpp
     ../src/core/recovery_store.cpp
 )
@@ -650,43 +530,26 @@ set_target_properties(test_document_integrity PROPERTIES AUTOMOC ON)
 add_test(NAME TestDocumentIntegrity COMMAND test_document_integrity)
 
 # End-to-end editing workflows (photo overlays, cut-outs, diagrams, ...)
-add_executable(test_workflows
-    test_workflows.cpp
-    ${CANVAS_TEST_SOURCES}
-    ../resources/ui_icons.qrc
-    ../resources/resources.qrc
+add_canvas_test(test_workflows TestWorkflows)
+
+# Drawing with AI assistants: protocol, tools, link to the window
+add_canvas_test(test_mcp TestMcp)
+
+# Placing the boxes of a diagram
+add_executable(test_diagram_layout
+    test_diagram_layout.cpp
+    ../src/core/diagram_layout.cpp
 )
-target_include_directories(test_workflows PRIVATE
-    $<TARGET_PROPERTY:test_canvas_interaction,INCLUDE_DIRECTORIES>
+target_link_libraries(test_diagram_layout PRIVATE
+    Qt${QT_VERSION_MAJOR}::Core
+    Qt${QT_VERSION_MAJOR}::Test
 )
-target_link_libraries(test_workflows PRIVATE
-    $<TARGET_PROPERTY:test_canvas_interaction,LINK_LIBRARIES>
-)
-target_compile_definitions(test_workflows PRIVATE
-    $<TARGET_PROPERTY:test_canvas_interaction,COMPILE_DEFINITIONS>
-)
-set_target_properties(test_workflows PROPERTIES AUTOMOC ON)
-add_test(NAME TestWorkflows COMMAND test_workflows)
+set_target_properties(test_diagram_layout PROPERTIES AUTOMOC ON)
+add_test(NAME TestDiagramLayout COMMAND test_diagram_layout)
 
 # Annotating PDFs, and the window around the PDF viewer
 if(Qt${QT_VERSION_MAJOR}Pdf_FOUND)
-    add_executable(test_pdf_workflows
-        test_pdf_workflows.cpp
-        ${CANVAS_TEST_SOURCES}
-        ../resources/ui_icons.qrc
-        ../resources/resources.qrc
-    )
-    target_include_directories(test_pdf_workflows PRIVATE
-        $<TARGET_PROPERTY:test_canvas_interaction,INCLUDE_DIRECTORIES>
-    )
-    target_link_libraries(test_pdf_workflows PRIVATE
-        $<TARGET_PROPERTY:test_canvas_interaction,LINK_LIBRARIES>
-    )
-    target_compile_definitions(test_pdf_workflows PRIVATE
-        $<TARGET_PROPERTY:test_canvas_interaction,COMPILE_DEFINITIONS>
-    )
-    set_target_properties(test_pdf_workflows PROPERTIES AUTOMOC ON)
-    add_test(NAME TestPdfWorkflows COMMAND test_pdf_workflows)
+    add_canvas_test(test_pdf_workflows TestPdfWorkflows)
 endif()
 
 # Every test is headless: no display server is needed locally or in CI.
@@ -699,7 +562,7 @@ set_tests_properties(${_fspd_tests} PROPERTIES
 # Add custom target to run all tests
 add_custom_target(run_tests
     COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure
-    DEPENDS test_item_store test_project_serializer test_image_filters test_perspective_transform test_snap_engine test_text_whitespace test_latex_unicode test_latex_source test_busy_spinner_overlay test_brush_tip test_rotation_dialog test_alignment_dialog test_transform_action test_group_clipboard test_side_tab_bar test_undo_redo_manager test_canvas_interaction test_raster_surface test_document_integrity test_workflows
+    DEPENDS test_item_store test_project_serializer test_image_filters test_perspective_transform test_snap_engine test_text_whitespace test_latex_unicode test_latex_source test_busy_spinner_overlay test_brush_tip test_rotation_dialog test_alignment_dialog test_transform_action test_group_clipboard test_side_tab_bar test_undo_redo_manager test_canvas_interaction test_raster_surface test_document_integrity test_workflows test_mcp test_diagram_layout
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
 )
 foreach(extra_test test_pdf_page_cache test_architecture_elements

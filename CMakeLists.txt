@@ -20,7 +20,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Find Qt libraries (prefer Qt6, fallback to Qt5)
 find_package(QT NAMES Qt6 Qt5 COMPONENTS Widgets REQUIRED)
-find_package(Qt${QT_VERSION_MAJOR} COMPONENTS Widgets REQUIRED)
+find_package(Qt${QT_VERSION_MAJOR} COMPONENTS Widgets Network REQUIRED)
 
 # Find Qt SVG module (optional, for SVG export functionality)
 set(HAVE_QT_SVG FALSE)
@@ -60,12 +60,6 @@ file(GLOB_RECURSE PROJECT_HEADERS CONFIGURE_DEPENDS
     src/*.h
 )
 
-# Combine sources and headers for Qt Creator visibility
-set(PROJECT_FILES
-    ${PROJECT_SOURCES}
-    ${PROJECT_HEADERS}
-)
-
 # Always include UI icon resources
 set(UI_RESOURCES resources/ui_icons.qrc)
 
@@ -74,57 +68,62 @@ if(HAVE_QT_WEBENGINE)
     set(KATEX_RESOURCES resources/resources.qrc)
 endif()
 
-# Set up executable or library depending on platform and Qt version
-if(${QT_VERSION_MAJOR} GREATER_EQUAL 6)
-    qt_add_executable(${PROJECT_NAME}
-        MANUAL_FINALIZATION
-        ${PROJECT_FILES}
-        ${UI_RESOURCES}
-        ${KATEX_RESOURCES}
-    )
-else()
-    if(ANDROID)
-        add_library(${PROJECT_NAME} SHARED
-            ${PROJECT_FILES}
-            ${UI_RESOURCES}
-            ${KATEX_RESOURCES}
-        )
-    else()
-        add_executable(${PROJECT_NAME}
-            ${PROJECT_FILES}
-            ${UI_RESOURCES}
-            ${KATEX_RESOURCES}
-        )
-    endif()
-endif()
-
-# Include the headers directory to ensure all headers are found
-target_include_directories(${PROJECT_NAME} PRIVATE
+# Everything but main() is compiled once and shared by the app and the tests
+# that need the whole canvas.
+list(FILTER PROJECT_SOURCES EXCLUDE REGEX "/src/main\\.cpp$")
+add_library(app_objects OBJECT ${PROJECT_SOURCES} ${PROJECT_HEADERS})
+target_include_directories(app_objects PUBLIC
     src/core
+    src/mcp
     src/tools
     src/widgets
     src/windows
 )
-
-# Link Qt Widgets library
-target_link_libraries(${PROJECT_NAME} PRIVATE Qt${QT_VERSION_MAJOR}::Widgets)
+target_link_libraries(app_objects PUBLIC
+    Qt${QT_VERSION_MAJOR}::Widgets
+    Qt${QT_VERSION_MAJOR}::Network # local sockets, for src/mcp
+)
 
 # Link Qt SVG if available
 if(HAVE_QT_SVG)
-    target_link_libraries(${PROJECT_NAME} PRIVATE Qt${QT_VERSION_MAJOR}::Svg)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE HAVE_QT_SVG)
+    target_link_libraries(app_objects PUBLIC Qt${QT_VERSION_MAJOR}::Svg)
+    target_compile_definitions(app_objects PUBLIC HAVE_QT_SVG)
 endif()
 
 # Link Qt PDF if available
 if(Qt${QT_VERSION_MAJOR}Pdf_FOUND)
-    target_link_libraries(${PROJECT_NAME} PRIVATE Qt${QT_VERSION_MAJOR}::Pdf)
+    target_link_libraries(app_objects PUBLIC Qt${QT_VERSION_MAJOR}::Pdf)
 endif()
 
 # Link Qt WebEngineWidgets if available
 if(HAVE_QT_WEBENGINE)
-    target_link_libraries(${PROJECT_NAME} PRIVATE Qt${QT_VERSION_MAJOR}::WebEngineWidgets)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE HAVE_QT_WEBENGINE)
+    target_link_libraries(app_objects PUBLIC Qt${QT_VERSION_MAJOR}::WebEngineWidgets)
+    target_compile_definitions(app_objects PUBLIC HAVE_QT_WEBENGINE)
 endif()
+
+# Set up executable or library depending on platform and Qt version
+if(${QT_VERSION_MAJOR} GREATER_EQUAL 6)
+    qt_add_executable(${PROJECT_NAME}
+        MANUAL_FINALIZATION
+        src/main.cpp
+        ${UI_RESOURCES}
+        ${KATEX_RESOURCES}
+    )
+elseif(ANDROID)
+    add_library(${PROJECT_NAME} SHARED
+        src/main.cpp
+        ${UI_RESOURCES}
+        ${KATEX_RESOURCES}
+    )
+    set_target_properties(app_objects PROPERTIES POSITION_INDEPENDENT_CODE ON)
+else()
+    add_executable(${PROJECT_NAME}
+        src/main.cpp
+        ${UI_RESOURCES}
+        ${KATEX_RESOURCES}
+    )
+endif()
+target_link_libraries(${PROJECT_NAME} PRIVATE app_objects)
 
 # Set properties for macOS, if needed
 if(APPLE)

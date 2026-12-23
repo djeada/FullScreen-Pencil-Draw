@@ -1,11 +1,9 @@
 /**
- * @file pdf_search_bar.h
- * @brief Floating search bar overlay for PDF text search.
+ * @file search_bar.h
+ * @brief Floating search bar overlay for text search.
  */
-#ifndef PDF_SEARCH_BAR_H
-#define PDF_SEARCH_BAR_H
-
-#ifdef HAVE_QT_PDF
+#ifndef SEARCH_BAR_H
+#define SEARCH_BAR_H
 
 #include <QFrame>
 
@@ -14,18 +12,18 @@ class QLineEdit;
 class QPushButton;
 
 /**
- * @brief Floating search bar widget for PDF text search.
+ * @brief Floating search bar widget for text search.
  *
  * Provides a compact search interface with text input, prev/next
  * navigation, match count display, and close button. Designed to
  * float over the top-right corner of its parent widget.
  */
-class PdfSearchBar : public QFrame {
+class SearchBar : public QFrame {
   Q_OBJECT
 
 public:
-  explicit PdfSearchBar(QWidget *parent = nullptr);
-  ~PdfSearchBar() override = default;
+  explicit SearchBar(const QString &placeholder, QWidget *parent = nullptr);
+  ~SearchBar() override = default;
 
   /**
    * @brief Show the search bar and focus the input field
@@ -78,6 +76,4 @@ public:
   void positionInParent();
 };
 
-#endif // HAVE_QT_PDF
-
-#endif // PDF_SEARCH_BAR_H
+#endif // SEARCH_BAR_H

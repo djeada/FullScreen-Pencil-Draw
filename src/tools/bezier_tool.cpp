@@ -3,6 +3,7 @@
  * @brief Bezier path drawing tool implementation.
  */
 #include "bezier_tool.h"
+#include "../core/app_constants.h"
 #include "../core/scene_controller.h"
 #include "../core/scene_renderer.h"
 
@@ -30,7 +31,8 @@ void BezierTool::mousePressEvent(QMouseEvent *event, const QPointF &scenePos) {
   // Create the path item on the first anchor
   if (anchors_.size() == 1) {
     currentPath_ = new QGraphicsPathItem();
-    currentPath_->setPen(renderer_->currentPen());
+    currentPath_->setPen(shapePen());
+    currentPath_->setData(AppConstants::CurveDataKey, true);
     // Not selectable while the gesture runs: select-all + delete would
     // otherwise remove the path from under the tool. Enabled on commit.
 

@@ -20,7 +20,7 @@ cut out or move that part.
 
 An arrow that starts or ends on a shape stays attached to it. Double-click a
 shape or an arrow to write on it. Hold `Ctrl` while placing an arrow end to
-leave it unattached.
+leave it unattached. `Ctrl+Shift+D` tidies up the whole diagram.
 
 ## Annotate a PDF
 
@@ -28,6 +28,19 @@ leave it unattached.
 
 Open a PDF with `Ctrl+Shift+O`, draw on any page and export a new file.
 Exported pages are images, so their text can no longer be selected.
+
+## Let an AI assistant draw
+
+The app is an [MCP](https://modelcontextprotocol.io) server. Connect an
+assistant such as Claude Code and ask it for a diagram or a marked-up
+screenshot:
+
+```bash
+claude mcp add pencil-draw -- /path/to/FullScreen-Pencil-Draw --mcp
+```
+
+It can also work on the drawing you have open, if you allow it in the Help
+menu; `Ctrl+Z` takes back what it did. See [docs/MCP.md](docs/MCP.md).
 
 ## Also
 
@@ -46,6 +59,9 @@ Press `F1` in the app for all keyboard shortcuts. A few worth knowing:
 | `Esc` | Abandon the current drag |
 | `Space` + drag | Pan |
 | `Shift+1` | Zoom to fit |
+| `Ctrl+K` | Find any command, tool or symbol by name |
+| `Ctrl+F` | Find text in the drawing |
+| `1` to `8` | Select, rectangle, diamond, circle, arrow, line, pen, text |
 | `F11` | Toggle full screen |
 
 ## Build from source
@@ -78,6 +94,7 @@ ctest --test-dir build --output-on-failure
 
 ## More
 
+- [Drawing with an AI assistant](docs/MCP.md)
 - [Erasers](docs/ERASERS.md)
 - [What each export format keeps](docs/EXPORT.md)
 - [The project file format](docs/FILE_FORMAT.md)

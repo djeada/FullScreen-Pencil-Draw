@@ -107,8 +107,8 @@ bool Canvas::openImageDocument(const QString &fileName) {
     return false;
   const QImage image = readImage(fileName);
   if (image.isNull()) {
-    QMessageBox::warning(
-        this, tr("Open Failed"),
+    reportProblem(
+        tr("Open Failed"),
         tr("Could not open image: %1").arg(QDir::toNativeSeparators(fileName)));
     return false;
   }
@@ -141,7 +141,8 @@ bool Canvas::openImageDocument(const QString &fileName) {
   resetTransform();
   currentZoom_ = 1.0;
   showWholePage();
-  RecentFilesManager::instance().addRecentFile(fileName);
+  if (!unattended_)
+    RecentFilesManager::instance().addRecentFile(fileName);
   emit documentLoaded(); // nothing to save until something is changed
   emit statusMessage(tr("The picture is locked on its own layer. Draw on top, "
                         "or press X to crop, cut out or hide parts of it."));
