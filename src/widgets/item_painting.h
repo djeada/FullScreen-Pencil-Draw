@@ -6,6 +6,7 @@
 #ifndef ITEM_PAINTING_H
 #define ITEM_PAINTING_H
 
+#include "../core/sketch_look.h"
 #include <QGraphicsColorizeEffect>
 #include <QGraphicsItem>
 #include <QGraphicsPixmapItem>
@@ -86,6 +87,10 @@ inline void paintItemTree(QPainter *painter, QGraphicsItem *item,
                                  Qt::SmoothTransformation);
       painter->drawPixmap(pixmapItem->offset(),
                           colorizedPixmap(pixmapItem->pixmap(), *colorize));
+    } else if (SketchLook::seedOf(item)) {
+      SketchLook::paint(painter, item);
+      if (option.state & QStyle::State_Selected)
+        SketchLook::paintSelection(painter, item);
     } else {
       item->paint(painter, &option, nullptr);
     }

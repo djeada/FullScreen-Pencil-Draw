@@ -20,6 +20,10 @@ inline constexpr int LineLabelDataKey = 0x4c4c42; // "LLB"
 
 /** @brief A picture's own opacity (0-1), on top of its layer's. */
 inline constexpr int ItemOpacityDataKey = 0x4f5041; // "OPA"
+
+/** @brief What the strokes of a shape drawn by hand follow from; see
+ *  sketch_look.h, which also gives the item the effect that paints it. */
+inline constexpr int SketchDataKey = 0x534b54; // "SKT"
 } // namespace AppConstants
 
 #endif // APP_CONSTANTS_H

@@ -56,6 +56,7 @@ private:
   ToolResult describe(const QJsonObject &args);
   ToolResult view(const QJsonObject &args);
   ToolResult save(const QJsonObject &args);
+  ToolResult animate(const QJsonObject &args);
   ToolResult draw(const QJsonObject &args);
   ToolResult drawDiagram(const QJsonObject &args);
   ToolResult edit(const QJsonObject &args);
@@ -96,6 +97,8 @@ private:
   /// Record what changed since @p before was taken.
   void recordChange(const Snapshot &before);
   void showUser(const QRectF &area);
+  /// Why no file may be written at @p path; empty if one may.
+  QString pathProblem(const QString &path, bool overwrite) const;
 
   Canvas *canvas_;
   UndoRedoManager *history_;

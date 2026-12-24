@@ -17,7 +17,9 @@
 #include <QPointer>
 #include <QRegularExpression>
 #include <QStyleOptionGraphicsItem>
+#include <QTextBlock>
 #include <QTextDocument>
+#include <QTextLayout>
 #include <QTextOption>
 #include <cmath>
 
@@ -590,6 +592,27 @@ void LatexTextItem::setText(const QString &text) {
   renderContent();
   update();
   emit textChanged();
+}
+
+QList<QRectF> LatexTextItem::lineRects() const {
+  QList<QRectF> rects;
+  if (fallbackDoc_) {
+    const QPointF inset = QPointF(PADDING, PADDING) +
+                          (documentHasMath_ ? QPointF(3, 3) : QPointF());
+    const QAbstractTextDocumentLayout *layout = fallbackDoc_->documentLayout();
+    for (QTextBlock block = fallbackDoc_->begin(); block.isValid();
+         block = block.next()) {
+      const QPointF corner = layout->blockBoundingRect(block).topLeft();
+      for (int i = 0; i < block.layout()->lineCount(); ++i) {
+        const QRectF line = block.layout()->lineAt(i).naturalTextRect();
+        if (line.width() > 0)
+          rects.append(line.translated(corner + inset));
+      }
+    }
+  }
+  if (rects.isEmpty())
+    rects.append(visibleRect());
+  return rects;
 }
 
 void LatexTextItem::setWrapWidth(qreal width) {
