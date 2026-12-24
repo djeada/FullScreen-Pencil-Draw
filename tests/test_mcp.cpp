@@ -149,7 +149,7 @@ private slots:
 
     result = ask(server, modern("tools/list"))["result"].toObject();
     QCOMPARE(result["resultType"].toString(), QString("complete"));
-    QCOMPARE(result["tools"].toArray().size(), 16);
+    QCOMPARE(result["tools"].toArray().size(), 17);
     QCOMPARE(server.handle(modern("tools/list")),
              server.handle(modern("tools/list")));
 
@@ -188,7 +188,7 @@ private slots:
     result = ask(server,
                  R"({"jsonrpc":"2.0","id":2,"method":"tools/list"})")["result"]
                  .toObject();
-    QCOMPARE(result["tools"].toArray().size(), 16);
+    QCOMPARE(result["tools"].toArray().size(), 17);
     QVERIFY(!result.contains("ttlMs"));
 
     // An unknown old version is answered with the newest one that is known.
@@ -782,8 +782,32 @@ private slots:
                  .isError);
     const auto drawn = client.described();
     QCOMPARE(rectOf(drawn["Left"]).left(), 500.0);
-    QVERIFY(qAbs(rectOf(drawn["Middle"]).center().x() - 500) < 8);
     QVERIFY(qAbs(rectOf(drawn["Right"]).right() - 500) < 1);
+
+    // The box of a text has an empty margin on its left. What has to be in
+    // the middle is the letters.
+    const ToolResult page = client.call(
+        "new_drawing",
+        {{"width", 1000}, {"height", 200}, {"background", "white"}});
+    client.drawing = page.data["drawing"].toString();
+    QVERIFY(!client
+                 .call("draw", R"({"objects":[
+        {"type":"text","x":500,"y":50,"text":"HHHHHH","align":"center",
+         "font_size":40,"stroke":"black"}]})")
+                 .isError);
+    const QImage picture =
+        pictureOf(client.call("view_drawing", {{"max_size", 1000}}));
+    QCOMPARE(picture.size(), QSize(1000, 200));
+    int left = picture.width(), right = -1;
+    for (int y = 0; y < picture.height(); ++y)
+      for (int x = 0; x < picture.width(); ++x)
+        if (qGray(picture.pixel(x, y)) < 128) {
+          left = qMin(left, x);
+          right = qMax(right, x);
+        }
+    QVERIFY(right > left);
+    QVERIFY2(qAbs((left + right) / 2.0 - 500) < 4,
+             qPrintable(QStringLiteral("%1 to %2").arg(left).arg(right)));
   }
 
   void aDrawingDrawsItself() {
