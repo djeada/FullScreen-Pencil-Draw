@@ -797,7 +797,7 @@ private slots:
         {"type":"text","x":50,"y":300,"text":"Written last",
          "stroke":"black"}]})"));
     QVERIFY2(!drawn.isError, qPrintable(textOf(drawn)));
-    QList<QGraphicsItem *> items = canvas.items(Qt::AscendingOrder);
+    QList<QGraphicsItem *> items = canvas.scene()->items(Qt::AscendingOrder);
     items.erase(
         std::remove_if(items.begin(), items.end(),
                        [&canvas](QGraphicsItem *item) {
