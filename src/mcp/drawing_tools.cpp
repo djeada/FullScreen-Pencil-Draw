@@ -860,10 +860,20 @@ ToolResult DrawingTools::animate(const QJsonObject &args) {
   if (all.isEmpty())
     return ToolResult::error(QStringLiteral("The drawing is empty."));
 
-  // Labels are written right after their shape or line is drawn.
-  const auto withLabel = [&all](QGraphicsItem *item) {
+  const QJsonArray wanted = args["steps"].toArray();
+  QSet<QGraphicsItem *> named;
+  for (const QJsonValue &step : wanted) {
+    QString unknown; // is reported below, with the number of the step
+    for (QGraphicsItem *item :
+         find(step.toObject()["ids"].toArray(), false, &unknown))
+      named.insert(item);
+  }
+  // Labels are written right after their shape or line is drawn, unless a step
+  // names them: a text inside a box may be meant to come later than the box.
+  const auto withLabel = [&all, &named](QGraphicsItem *item) {
     QList<QGraphicsItem *> both{item};
-    if (QGraphicsItem *label = Attachments::labelFor(item, all))
+    QGraphicsItem *label = Attachments::labelFor(item, all);
+    if (label && !named.contains(label))
       both.append(label);
     return both;
   };
@@ -871,7 +881,6 @@ ToolResult DrawingTools::animate(const QJsonObject &args) {
   QList<AnimationStep> steps;
   QSet<QGraphicsItem *> taken;
   qreal now = 0, end = 0;
-  const QJsonArray wanted = args["steps"].toArray();
   for (int i = 0; i < wanted.size(); ++i) {
     const QJsonObject from = wanted.at(i).toObject();
     QString error;

@@ -104,7 +104,7 @@
           "overwrite": {"type": "boolean", "description": "Replace the file if there is one."},
           "steps": {
             "type": "array", "maxItems": 1000,
-            "description": "What is drawn when, for example to match a narration. Objects in no step are there from the beginning. Labels come with their shapes.",
+            "description": "What is drawn when, for example to match a narration. Objects in no step are there from the beginning. Labels come with their shapes unless a step names them.",
             "items": {
               "type": "object", "additionalProperties": false, "required": ["ids"],
               "properties": {

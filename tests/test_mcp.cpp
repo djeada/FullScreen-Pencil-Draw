@@ -903,6 +903,29 @@ private slots:
     QVERIFY2(!result.isError, qPrintable(textOf(result)));
     QCOMPARE(result.data["seconds"].toDouble(), 1.0);
     QCOMPARE(QDir(dir.path()).entryList(QDir::Files | QDir::Hidden).size(), 2);
+
+    // A text inside the box is its label, but a step can keep it for later.
+    result = client.call("draw", R"({"objects":[
+        {"type":"rectangle","x":50,"y":270,"width":300,"height":100},
+        {"type":"text","x":200,"y":300,"align":"center","text":"later"}]})");
+    QVERIFY2(!result.isError, qPrintable(textOf(result)));
+    const QJsonArray drawn = result.data["drawn"].toArray();
+    QCOMPARE(drawn.size(), 2);
+    const auto idAt = [&drawn](int i) {
+      return drawn.at(i).isObject() ? drawn.at(i)["id"].toString()
+                                    : drawn.at(i).toString();
+    };
+    const QString frame = idAt(0), later = idAt(1);
+    QVERIFY(!later.isEmpty() && !frame.isEmpty() && later != frame);
+    QCOMPARE(client.described()["later"]["id"].toString(), frame);
+    const QByteArray inTurn =
+        QStringLiteral(R"({"steps":[{"ids":["%1"],"seconds":0.2},
+                          {"ids":["%2"],"at":0.6,"seconds":0.2}]})")
+            .arg(frame, later)
+            .toUtf8();
+    result = film(inTurn, "c.gif");
+    QVERIFY2(!result.isError, qPrintable(textOf(result)));
+    QCOMPARE(result.data["seconds"].toDouble(), 1.0);
   }
 
   void handlesAreExplicit() {
