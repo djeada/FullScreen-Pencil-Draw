@@ -18,6 +18,7 @@
 #include "item_store.h"
 #include "layer.h"
 #include "raster_surface.h"
+#include "sketch_look.h"
 #include <QAbstractGraphicsShapeItem>
 #include <QBuffer>
 #include <QConicalGradient>
@@ -408,6 +409,8 @@ QJsonObject ProjectSerializer::serializeItem(QGraphicsItem *item,
   obj["opacity"] = item->opacity();
   if (item->data(AppConstants::ItemOpacityDataKey).isValid())
     obj["ownOpacity"] = Layer::ownOpacity(item);
+  if (const quint32 seed = SketchLook::seedOf(item))
+    obj["sketch"] = double(seed);
   obj["transform"] = serializeTransform(item->transform());
   // QGraphicsItem keeps rotation/scale separately from transform().
   if (!qFuzzyIsNull(item->rotation()))
@@ -624,6 +627,8 @@ void ProjectSerializer::applyCommonItemProperties(QGraphicsItem *item,
   if (obj.contains("ownOpacity"))
     item->setData(AppConstants::ItemOpacityDataKey,
                   obj["ownOpacity"].toDouble(1.0));
+  if (obj.contains("sketch"))
+    SketchLook::set(item, quint32(obj["sketch"].toDouble()));
   item->setTransform(deserializeTransform(obj["transform"].toObject()));
   if (obj.contains("originX") || obj.contains("originY"))
     item->setTransformOriginPoint(obj["originX"].toDouble(),

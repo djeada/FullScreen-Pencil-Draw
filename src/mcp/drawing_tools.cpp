@@ -3,12 +3,14 @@
  */
 #include "drawing_tools.h"
 #include "../core/action.h"
+#include "../core/animation_exporter.h"
 #include "../core/app_constants.h"
 #include "../core/box_item.h"
 #include "../core/diagram_layout.h"
 #include "../core/document_exporter.h"
 #include "../core/item_store.h"
 #include "../core/project_serializer.h"
+#include "../core/sketch_look.h"
 #include "../core/undo_redo_manager.h"
 #include "../tools/tool.h"
 #include "../widgets/architecture_elements.h"
@@ -26,6 +28,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFontDatabase>
 #include <QImageReader>
 #include <QJsonDocument>
 #include <QPainter>
@@ -38,6 +41,26 @@ namespace {
 
 constexpr int kTextSize = 14;
 constexpr qreal kLineWidth = 2;
+const QString kFont = QStringLiteral("Arial");
+
+/// The installed font family called @p name, whatever its case; empty if
+/// there is none.
+QString installedFont(const QString &name) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+  const QStringList families = QFontDatabase::families();
+#else
+  const QStringList families = QFontDatabase().families();
+#endif
+  for (const QString &family : families)
+    if (family.compare(name.trimmed(), Qt::CaseInsensitive) == 0)
+      return family;
+  return {};
+}
+
+bool isHatched(const QBrush &brush) {
+  return brush.style() > Qt::SolidPattern &&
+         brush.style() <= Qt::DiagCrossPattern;
+}
 
 double rounded(double value) { return std::round(value * 10) / 10; }
 
@@ -235,13 +258,15 @@ struct DrawingTools::Look {
   std::optional<QColor> stroke, fill, text; ///< alpha 0: none
   std::optional<qreal> width;
   std::optional<Qt::PenStyle> style;
-  std::optional<bool> rounded;
+  std::optional<Qt::BrushStyle> fillStyle;
+  std::optional<bool> rounded, sketch, bold;
   std::optional<int> fontSize;
+  std::optional<QString> font;
 
   bool touchesLines() const {
-    return stroke || fill || width || style || rounded;
+    return stroke || fill || width || style || fillStyle || rounded || sketch;
   }
-  bool touchesText() const { return text || fontSize; }
+  bool touchesText() const { return text || fontSize || font || bold; }
 };
 
 /// All about an object that edit() may change.
@@ -251,6 +276,7 @@ struct DrawingTools::Snapshot {
     QPen pen;
     QBrush brush;
     qreal corner = 0;
+    quint32 sketch = 0;
     QRectF rect;
     QPolygonF polygon;
     QString words;
@@ -259,9 +285,9 @@ struct DrawingTools::Snapshot {
     qreal wrap = 0;
     bool operator==(const Part &o) const {
       return path == o.path && pen == o.pen && brush == o.brush &&
-             corner == o.corner && rect == o.rect && polygon == o.polygon &&
-             words == o.words && text == o.text && font == o.font &&
-             wrap == o.wrap;
+             corner == o.corner && sketch == o.sketch && rect == o.rect &&
+             polygon == o.polygon && words == o.words && text == o.text &&
+             font == o.font && wrap == o.wrap;
     }
   };
   ItemId id;
@@ -304,10 +330,12 @@ struct DrawingTools::Snapshot {
         text->setWrapWidth(part.wrap);
       } else if (auto *line = dynamic_cast<QGraphicsLineItem *>(target)) {
         line->setPen(part.pen);
+        SketchLook::set(line, part.sketch);
       } else if (auto *shape =
                      dynamic_cast<QAbstractGraphicsShapeItem *>(target)) {
         shape->setPen(part.pen);
         shape->setBrush(part.brush);
+        SketchLook::set(shape, part.sketch);
         if (auto *box = dynamic_cast<BoxItem *>(shape))
           box->setCornerRadius(part.corner);
         if (auto *rect = dynamic_cast<QGraphicsRectItem *>(shape))
@@ -331,6 +359,7 @@ private:
   void collect(QGraphicsItem *item, const QList<int> &path) {
     Part part;
     part.path = path;
+    part.sketch = SketchLook::seedOf(item);
     if (auto *text = dynamic_cast<LatexTextItem *>(item)) {
       part.words = text->text();
       part.text = text->textColor();
@@ -455,6 +484,8 @@ ToolResult DrawingTools::call(const QString &tool, const QJsonObject &args) {
     return view(args);
   if (tool == QLatin1String("save_drawing"))
     return save(args);
+  if (tool == QLatin1String("export_animation"))
+    return animate(args);
   if (tool == QLatin1String("undo"))
     return undo(args["steps"].toInt(1));
   if (tool == QLatin1String("redo"))
@@ -593,6 +624,10 @@ QJsonObject DrawingTools::summary(QGraphicsItem *item,
     about["text"] = text->text();
     about["text_color"] = toText(text->textColor());
     about["font_size"] = text->font().pointSize();
+    if (text->font().family() != kFont)
+      about["font"] = text->font().family();
+    if (text->font().bold())
+      about["bold"] = true;
   } else if (const auto *path = dynamic_cast<TextOnPathItem *>(item)) {
     about["text"] = path->text();
   } else if (const auto *diagram = dynamic_cast<MermaidTextItem *>(item)) {
@@ -615,9 +650,13 @@ QJsonObject DrawingTools::summary(QGraphicsItem *item,
       about["fill"] = shape->brush().gradient()
                           ? QStringLiteral("gradient")
                           : toText(shape->brush().color());
+    if (isHatched(shape->brush()))
+      about["fill_style"] = QStringLiteral("hatched");
     if (BoxItem::radiusOf(item) > 0)
       about["rounded"] = true;
   }
+  if (SketchLook::seedOf(line ? line.line : item))
+    about["sketch"] = true;
   if (pen.style() != Qt::NoPen) {
     about["stroke"] = toText(pen.color());
     about["stroke_width"] = rounded(pen.widthF());
@@ -729,26 +768,31 @@ ToolResult DrawingTools::view(const QJsonObject &args) {
   return result;
 }
 
-ToolResult DrawingTools::save(const QJsonObject &args) {
-  const QString path = QDir::cleanPath(args["path"].toString());
+QString DrawingTools::pathProblem(const QString &path, bool overwrite) const {
   const QFileInfo file(path);
   if (!QDir::isAbsolutePath(path))
-    return ToolResult::error(QStringLiteral("The path must be absolute."));
+    return QStringLiteral("The path must be absolute.");
+  if (!file.absoluteDir().exists())
+    return QStringLiteral("There is no folder %1.").arg(file.absolutePath());
+  if (file.isDir())
+    return QStringLiteral("%1 is a folder.").arg(path);
+  if (file.exists() && !overwrite && !written_.contains(path))
+    return QStringLiteral("%1 exists already. Choose another name, or pass "
+                          "overwrite: true if it should be replaced.")
+        .arg(path);
+  return {};
+}
+
+ToolResult DrawingTools::save(const QJsonObject &args) {
+  const QString path = QDir::cleanPath(args["path"].toString());
   const ExportFormat format = DocumentExporter::formatForFileName(path);
-  if (format == ExportFormat::Unknown)
+  if (format == ExportFormat::Unknown && QDir::isAbsolutePath(path))
     return ToolResult::error(
         QStringLiteral("The ending must be one of .fspd, .png, .jpg, .webp, "
                        ".tiff, .bmp, .pdf or .svg."));
-  if (!file.absoluteDir().exists())
-    return ToolResult::error(
-        QStringLiteral("There is no folder %1.").arg(file.absolutePath()));
-  if (file.isDir())
-    return ToolResult::error(QStringLiteral("%1 is a folder.").arg(path));
-  if (file.exists() && !args["overwrite"].toBool() && !written_.contains(path))
-    return ToolResult::error(
-        QStringLiteral("%1 exists already. Choose another name, or pass "
-                       "overwrite: true if it should be replaced.")
-            .arg(path));
+  if (const QString why = pathProblem(path, args["overwrite"].toBool());
+      !why.isEmpty())
+    return ToolResult::error(why);
 
   QStringList notes;
   if (format == ExportFormat::Native) {
@@ -795,6 +839,136 @@ ToolResult DrawingTools::save(const QJsonObject &args) {
   return ToolResult::json(about);
 }
 
+ToolResult DrawingTools::animate(const QJsonObject &args) {
+  if (inWindow_)
+    return ToolResult::error(
+        QStringLiteral("This would keep the window busy for too long. Save "
+                       "the drawing with save_drawing, open that file with "
+                       "open_drawing and export the copy."));
+  const QString path = QDir::cleanPath(args["path"].toString());
+  if (QDir::isAbsolutePath(path) && !AnimationExporter::canWrite(path))
+    return ToolResult::error(
+        QStringLiteral("The ending must be .mp4, .webm or .gif."));
+  if (const QString why = pathProblem(path, args["overwrite"].toBool());
+      !why.isEmpty())
+    return ToolResult::error(why);
+  if (AnimationExporter::encoder().isEmpty())
+    return ToolResult::error(
+        QStringLiteral("Videos are written with the program ffmpeg, which is "
+                       "not installed."));
+  const QList<QGraphicsItem *> all = objects();
+  if (all.isEmpty())
+    return ToolResult::error(QStringLiteral("The drawing is empty."));
+
+  const QJsonArray wanted = args["steps"].toArray();
+  QSet<QGraphicsItem *> named;
+  for (const QJsonValue &step : wanted) {
+    QString unknown; // is reported below, with the number of the step
+    for (QGraphicsItem *item :
+         find(step.toObject()["ids"].toArray(), false, &unknown))
+      named.insert(item);
+  }
+  // Labels are written right after their shape or line is drawn, unless a step
+  // names them: a text inside a box may be meant to come later than the box.
+  const auto withLabel = [&all, &named](QGraphicsItem *item) {
+    QList<QGraphicsItem *> both{item};
+    QGraphicsItem *label = Attachments::labelFor(item, all);
+    if (label && !named.contains(label))
+      both.append(label);
+    return both;
+  };
+  constexpr qreal kPause = 0.25;
+  QList<AnimationStep> steps;
+  QSet<QGraphicsItem *> taken;
+  qreal now = 0, end = 0;
+  for (int i = 0; i < wanted.size(); ++i) {
+    const QJsonObject from = wanted.at(i).toObject();
+    QString error;
+    const QList<QGraphicsItem *> items =
+        find(from["ids"].toArray(), false, &error);
+    AnimationStep step;
+    for (QGraphicsItem *item : items)
+      for (QGraphicsItem *part : withLabel(item)) {
+        if (taken.contains(part) && error.isEmpty() &&
+            !step.items.contains(part))
+          error = QStringLiteral("object %1 is in an earlier step already.")
+                      .arg(idOf(part));
+        if (!step.items.contains(part))
+          step.items.append(part);
+        taken.insert(part);
+      }
+    if (!error.isEmpty())
+      return ToolResult::error(
+          QStringLiteral("steps[%1]: %2").arg(i).arg(error));
+    step.start = from["at"].toDouble(now);
+    step.seconds =
+        from["seconds"].toDouble(AnimationExporter::secondsFor(step.items));
+    now = step.start + step.seconds + kPause;
+    end = qMax(end, step.start + step.seconds);
+    steps.append(step);
+  }
+  if (wanted.isEmpty())
+    for (QGraphicsItem *item : all) {
+      if (taken.contains(item))
+        continue;
+      // A label that lies below its shape waits for it.
+      const bool isLabel =
+          std::any_of(all.begin(), all.end(), [&](QGraphicsItem *other) {
+            return other != item && Attachments::labelFor(other, all) == item;
+          });
+      if (isLabel)
+        continue;
+      AnimationStep step;
+      step.items = withLabel(item);
+      for (QGraphicsItem *part : std::as_const(step.items))
+        taken.insert(part);
+      step.start = now;
+      step.seconds = AnimationExporter::secondsFor(step.items);
+      now += step.seconds + kPause;
+      end = step.start + step.seconds;
+      steps.append(step);
+    }
+
+  constexpr qreal kLongest = 1800;
+  const qreal seconds = end + args["hold"].toDouble(2);
+  if (seconds > kLongest)
+    return ToolResult::error(QStringLiteral("That would be %1 seconds long; "
+                                            "the most is %2.")
+                                 .arg(qRound(seconds))
+                                 .arg(kLongest));
+  const QRectF area = canvas_->hasPage() ? canvas_->scene_->sceneRect()
+                                         : canvas_->documentExportRect(all);
+  const qreal scale =
+      args.contains("width") ? args["width"].toDouble() / area.width() : 1.0;
+  const QSize size = (area.size() * scale).toSize();
+  if (qMax(size.width(), size.height()) > 4096)
+    return ToolResult::error(
+        QStringLiteral("The picture would be %1 x %2 pixels; the most is 4096. "
+                       "Give a smaller width.")
+            .arg(size.width())
+            .arg(size.height()));
+  AnimationExporter exporter(DocumentExporter(canvas_->layerManager(),
+                                              canvas_->backgroundImageItem(),
+                                              canvas_->backgroundColor()),
+                             area, size);
+  exporter.setSteps(steps);
+  const ExportResult outcome =
+      exporter.write(path, args["fps"].toInt(30), seconds);
+  if (!outcome.ok)
+    return ToolResult::error(
+        QStringLiteral("Could not export %1. %2").arg(path, outcome.error));
+  written_.insert(path);
+  QJsonArray times;
+  for (const AnimationStep &step : std::as_const(steps))
+    times.append(QJsonObject{
+        {"from", std::round(step.start * 100) / 100},
+        {"to", std::round((step.start + step.seconds) * 100) / 100}});
+  return ToolResult::json({{"path", path},
+                           {"bytes", QFileInfo(path).size()},
+                           {"seconds", std::round(seconds * 100) / 100},
+                           {"steps", times}});
+}
+
 // ---------------------------------------------------------------------------
 // Making things
 // ---------------------------------------------------------------------------
@@ -833,10 +1007,30 @@ QString DrawingTools::parseLook(const QJsonObject &from, Look *look) {
                   : style == QLatin1String("dotted") ? Qt::DotLine
                                                      : Qt::SolidLine;
   }
+  if (from.contains("fill_style")) {
+    const QString style = from["fill_style"].toString();
+    look->fillStyle = style == QLatin1String("hatched") ? Qt::BDiagPattern
+                      : style == QLatin1String("cross_hatched")
+                          ? Qt::DiagCrossPattern
+                          : Qt::SolidPattern;
+  }
   if (from.contains("rounded"))
     look->rounded = from["rounded"].toBool();
+  if (from.contains("sketch"))
+    look->sketch = from["sketch"].toBool();
   if (from.contains("font_size"))
     look->fontSize = from["font_size"].toInt();
+  if (from.contains("bold"))
+    look->bold = from["bold"].toBool();
+  if (from.contains("font")) {
+    const QString name = from["font"].toString();
+    look->font = name.compare(kFont, Qt::CaseInsensitive) == 0
+                     ? kFont
+                     : installedFont(name);
+    if (look->font->isEmpty())
+      return QStringLiteral("there is no font \"%1\" on this computer.")
+          .arg(name);
+  }
   return {};
 }
 
@@ -844,11 +1038,14 @@ void DrawingTools::applyLook(QGraphicsItem *item, const Look &look) {
   if (auto *text = dynamic_cast<LatexTextItem *>(item)) {
     if (look.text)
       text->setTextColor(*look.text);
-    if (look.fontSize) {
-      QFont font = text->font();
+    QFont font = text->font();
+    if (look.fontSize)
       font.setPointSize(*look.fontSize);
-      text->setFont(font);
-    }
+    if (look.font)
+      font.setFamilies({*look.font});
+    if (look.bold)
+      font.setBold(*look.bold);
+    text->setFont(font);
     return;
   }
   if (dynamic_cast<QGraphicsItemGroup *>(item)) {
@@ -878,6 +1075,8 @@ void DrawingTools::applyLook(QGraphicsItem *item, const Look &look) {
     pen.setWidthF(*look.width);
   if (look.style && !head && pen.style() != Qt::NoPen)
     Tool::applyStrokeStyle(pen, *look.style);
+  if (look.sketch)
+    SketchLook::set(item, *look.sketch ? SketchLook::seedFor(item) : 0);
   if (line) {
     line->setPen(pen);
     return;
@@ -886,11 +1085,17 @@ void DrawingTools::applyLook(QGraphicsItem *item, const Look &look) {
   if (head) {
     if (look.stroke)
       shape->setBrush(*look.stroke);
-  } else if (look.fill) {
-    // Lines drawn by hand have no inside.
-    if (!dynamic_cast<QGraphicsPathItem *>(shape))
-      shape->setBrush(look.fill->alpha() == 0 ? QBrush(Qt::NoBrush)
-                                              : QBrush(*look.fill));
+  } else if (!dynamic_cast<QGraphicsPathItem *>(shape)) {
+    // (Lines drawn by hand have no inside.)
+    QBrush brush = shape->brush();
+    if (look.fill)
+      brush = look.fill->alpha() == 0
+                  ? QBrush(Qt::NoBrush)
+                  : QBrush(*look.fill,
+                           isHatched(brush) ? brush.style() : Qt::SolidPattern);
+    if (look.fillStyle && brush.style() != Qt::NoBrush)
+      brush = QBrush(brush.color(), *look.fillStyle);
+    shape->setBrush(brush);
   }
   if (auto *box = dynamic_cast<BoxItem *>(shape); box && look.rounded)
     box->setCornerRadius(*look.rounded ? BoxItem::kRounded : 0);
@@ -971,11 +1176,11 @@ void DrawingTools::placeLabel(QGraphicsItem *label,
 QGraphicsItem *DrawingTools::addLabel(QGraphicsItem *owner,
                                       const QString &words, const Look &look) {
   auto *text = new LatexTextItem();
-  text->setFont(QFont(QStringLiteral("Arial"), kTextSize));
+  text->setFont(QFont(kFont, kTextSize));
   QColor color = ink();
   if (const auto *shape = dynamic_cast<QAbstractGraphicsShapeItem *>(owner);
       shape && shape->brush().style() != Qt::NoBrush &&
-      shape->brush().color().alpha() > 96)
+      !isHatched(shape->brush()) && shape->brush().color().alpha() > 96)
     color = qGray(shape->brush().color().rgb()) > 140 ? Qt::black : Qt::white;
   text->setTextColor(color);
   text->setText(words);
@@ -1117,14 +1322,20 @@ ToolResult DrawingTools::draw(const QJsonObject &args) {
     QGraphicsItem *item = nullptr;
     if (one.type == QLatin1String("text")) {
       auto *text = new LatexTextItem();
-      text->setFont(QFont(QStringLiteral("Arial"), kTextSize));
+      text->setFont(QFont(kFont, kTextSize));
       text->setTextColor(one.look.stroke.value_or(ink()));
       const QString words = one.from["text"].toString();
       text->setText(words);
       applyLook(text, one.look);
       if (one.from.contains("width"))
         text->setWrapWidth(one.from["width"].toDouble());
-      text->setPos(corner - text->boundingRect().topLeft());
+      QPointF anchor = text->boundingRect().topLeft();
+      const QString align = one.from["align"].toString();
+      if (align == QLatin1String("center"))
+        anchor.setX(text->visibleCentre().x());
+      else if (align == QLatin1String("right"))
+        anchor.setX(text->boundingRect().right());
+      text->setPos(corner - anchor);
       item = add(text);
       text->setProperty("editUndoText", words);
       labelled = true;
@@ -1240,7 +1451,7 @@ ToolResult DrawingTools::drawDiagram(const QJsonObject &args) {
   QHash<QString, int> index;
   const auto measured = [](const QString &words, const Look &look, qreal wrap) {
     LatexTextItem text;
-    text.setFont(QFont(QStringLiteral("Arial"), kTextSize));
+    text.setFont(QFont(kFont, kTextSize));
     text.setText(words);
     applyLook(&text, look);
     if (wrap > 0 && text.boundingRect().width() > wrap)

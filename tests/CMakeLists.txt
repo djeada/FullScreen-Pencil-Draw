@@ -16,6 +16,7 @@ set(CORE_SOURCES
     ../src/core/raster_surface.cpp
     ../src/core/brush_tip.cpp
     ../src/core/action.cpp
+    ../src/core/sketch_look.cpp
     # Item types the project serializer can save/load
     ../src/widgets/brush_stroke_item.cpp
     ../src/widgets/raster_layer_item.cpp
@@ -511,6 +512,7 @@ add_executable(test_document_integrity
     $<TARGET_OBJECTS:core_test_objects>
     ../src/core/document_exporter.cpp
     ../src/core/recovery_store.cpp
+    ../src/widgets/partial_painting.cpp
 )
 target_include_directories(test_document_integrity PRIVATE
     ../src/core

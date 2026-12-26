@@ -50,6 +50,16 @@ not keep after the export finishes.
   the same layer order, visibility, opacity and blend modes as the canvas.
 - **Exports never mark the document as saved.** Only a native save does.
 
+## Videos
+
+The `export_animation` tool of the [MCP server](MCP.md) writes an MP4, WebM or
+GIF in which the drawing draws itself. `AnimationExporter`
+(`src/core/animation_exporter.*`) renders each frame with
+`DocumentExporter::renderImage()`, so the finished drawing looks exactly like
+the PNG export, and pipes the frames to `ffmpeg`, which has to be installed.
+Lines and outlines are followed from their beginning, text is written line by
+line, and pictures and symbols fade in. Videos have no transparency.
+
 ## Importing SVG
 
 Opening an SVG file currently rasterizes it into an image (through

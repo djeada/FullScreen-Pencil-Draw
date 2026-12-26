@@ -100,6 +100,9 @@ public:
     return contentRect_.translated(PADDING, PADDING);
   }
 
+  /// Where each line of the writing is painted, in item coordinates.
+  QList<QRectF> lineRects() const;
+
   /**
    * @brief Set the text content.
    * @param text The new text content

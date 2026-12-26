@@ -6,6 +6,7 @@
 #include "../widgets/item_painting.h"
 #include "../widgets/latex_text_item.h"
 #include "../widgets/mermaid_text_item.h"
+#include "../widgets/partial_painting.h"
 #include "../widgets/raster_layer_item.h"
 #include <QBuffer>
 #include <QDir>
@@ -226,8 +227,13 @@ QImage DocumentExporter::renderImage(const QRectF &source, const QSize &size,
       lp.setRenderHint(QPainter::Antialiasing);
       lp.setRenderHint(QPainter::TextAntialiasing);
       lp.setRenderHint(QPainter::SmoothPixmapTransform);
-      for (QGraphicsItem *item : layer.items)
-        paintItemTree(&lp, item, base, /*paintSelection=*/false);
+      for (QGraphicsItem *item : layer.items) {
+        const qreal done = progress_ ? progress_(item) : 1.0;
+        if (done >= 1)
+          paintItemTree(&lp, item, base, /*paintSelection=*/false);
+        else if (done > 0)
+          paintItemPartly(&lp, item, base, done);
+      }
     }
     painter.setCompositionMode(Layer::toCompositionMode(layer.blendMode));
     painter.drawImage(0, 0, layerImage);

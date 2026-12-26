@@ -68,7 +68,9 @@ Items are listed bottom to top.
 ## Item types
 
 Every item also carries the common fields `id x y z visible opacity
-transform` and, when set, `rotation scale originX originY locked`.
+transform` and, when set, `rotation scale originX originY locked`. A shape or
+line that looks drawn by hand has `sketch`, the number its strokes follow from;
+older releases ignore it and draw the exact shape.
 
 | `type` | Editable as | Payload |
 |---|---|---|

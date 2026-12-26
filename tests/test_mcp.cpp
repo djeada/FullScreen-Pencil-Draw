@@ -3,6 +3,7 @@
  * @brief Drawing with AI assistants: the protocol, the tools on a drawing,
  *        and the link to the app's window.
  */
+#include "../src/core/animation_exporter.h"
 #include "../src/core/app_constants.h"
 #include "../src/core/item_store.h"
 #include "../src/core/layer.h"
@@ -17,6 +18,7 @@
 #include "../src/widgets/latex_text_item.h"
 #include <QApplication>
 #include <QElapsedTimer>
+#include <QFontInfo>
 #include <QGraphicsRectItem>
 #include <QJsonDocument>
 #include <QPainter>
@@ -147,7 +149,7 @@ private slots:
 
     result = ask(server, modern("tools/list"))["result"].toObject();
     QCOMPARE(result["resultType"].toString(), QString("complete"));
-    QCOMPARE(result["tools"].toArray().size(), 16);
+    QCOMPARE(result["tools"].toArray().size(), 17);
     QCOMPARE(server.handle(modern("tools/list")),
              server.handle(modern("tools/list")));
 
@@ -186,7 +188,7 @@ private slots:
     result = ask(server,
                  R"({"jsonrpc":"2.0","id":2,"method":"tools/list"})")["result"]
                  .toObject();
-    QCOMPARE(result["tools"].toArray().size(), 16);
+    QCOMPARE(result["tools"].toArray().size(), 17);
     QVERIFY(!result.contains("ttlMs"));
 
     // An unknown old version is answered with the newest one that is known.
@@ -705,6 +707,225 @@ private slots:
     client.call("undo", R"({"steps":2})");
     seen = pictureOf(client.call("view_drawing", "{}"));
     QCOMPARE(seen.size(), QSize(600, 400));
+  }
+
+  void handDrawnShapesStayWhatTheyAre() {
+    Client client;
+    const char *shapes = R"({"objects":[
+      {"type":"rectangle","key":"a","x":100,"y":100,"width":160,"height":80,
+       "fill":"tomato","fill_style":"hatched","sketch":true,"label":"Start"},
+      {"type":"ellipse","key":"b","x":400,"y":100,"width":160,"height":80,
+       "sketch":true,"label":"Stop"},
+      {"type":"arrow","from":"a","to":"b","label":"go","sketch":true}]})";
+    QVERIFY(!client.call("draw", shapes).isError);
+    const auto drawn = client.described();
+    QCOMPARE(rectOf(drawn["Start"]), QRectF(100, 100, 160, 80));
+    QCOMPARE(drawn["Start"]["fill_style"].toString(), QString("hatched"));
+    QCOMPARE(drawn["go"]["from"], drawn["Start"]["id"]);
+    for (const char *name : {"Start", "Stop", "go"})
+      QVERIFY2(drawn[name]["sketch"].toBool(), name);
+
+    // The same strokes whenever it is looked at, and in the file.
+    const auto look = [](Client &at) {
+      return pictureOf(at.call("view_drawing", "{}"));
+    };
+    const QImage picture = look(client);
+    QVERIFY(!picture.isNull());
+    QCOMPARE(look(client), picture);
+    QTemporaryDir dir;
+    const QString project = dir.filePath("hand.fspd");
+    QVERIFY(!client.call("save_drawing", {{"path", project}}).isError);
+    Client other;
+    other.drawing = other.call("open_drawing", {{"path", project}})
+                        .data["drawing"]
+                        .toString();
+    QCOMPARE(look(other), picture);
+
+    // With a ruler, and by hand again.
+    const QJsonObject ruler{{"id", drawn["Stop"]["id"]}, {"sketch", false}};
+    QVERIFY(
+        !client.call("edit_objects", {{"changes", QJsonArray{ruler}}}).isError);
+    QVERIFY(!client.described()["Stop"].contains("sketch"));
+    QVERIFY(look(client) != picture);
+    client.call("undo", "{}");
+    QCOMPARE(look(client), picture);
+  }
+
+  void fontsMustBeInstalled() {
+    Client client;
+    const ToolResult result = client.call("draw", R"({"objects":[
+        {"type":"text","x":0,"y":0,"text":"Hi","font":"No Such Font"}]})");
+    QVERIFY(result.isError);
+    QVERIFY(textOf(result).contains("No Such Font"));
+    QVERIFY(client.described().isEmpty());
+
+    const QString family = QFontInfo(QFont()).family();
+    if (family.isEmpty() || family == "Arial")
+      QSKIP("No other font to try");
+    const QJsonObject text{
+        {"type", "text"},           {"x", 0},      {"y", 0}, {"text", "Hi"},
+        {"font", family.toUpper()}, {"bold", true}};
+    const ToolResult drawn =
+        client.call("draw", {{"objects", QJsonArray{text}}});
+    QVERIFY2(!drawn.isError, qPrintable(textOf(drawn)));
+    QCOMPARE(client.described()["Hi"]["font"].toString(), family);
+    QCOMPARE(client.described()["Hi"]["bold"].toBool(), true);
+  }
+
+  void textIsAlignedToItsPlace() {
+    Client client;
+    QVERIFY(!client
+                 .call("draw", R"({"objects":[
+        {"type":"text","x":500,"y":0,"text":"Left","align":"left"},
+        {"type":"text","x":500,"y":50,"text":"Middle","align":"center"},
+        {"type":"text","x":500,"y":100,"text":"Right","align":"right"}]})")
+                 .isError);
+    const auto drawn = client.described();
+    QCOMPARE(rectOf(drawn["Left"]).left(), 500.0);
+    QVERIFY(qAbs(rectOf(drawn["Right"]).right() - 500) < 1);
+
+    // The box of a text has an empty margin on its left. What has to be in
+    // the middle is the letters.
+    const ToolResult page = client.call(
+        "new_drawing",
+        {{"width", 1000}, {"height", 200}, {"background", "white"}});
+    client.drawing = page.data["drawing"].toString();
+    QVERIFY(!client
+                 .call("draw", R"({"objects":[
+        {"type":"text","x":500,"y":50,"text":"HHHHHH","align":"center",
+         "font_size":40,"stroke":"black"}]})")
+                 .isError);
+    const QImage picture =
+        pictureOf(client.call("view_drawing", {{"max_size", 1000}}));
+    QCOMPARE(picture.size(), QSize(1000, 200));
+    int left = picture.width(), right = -1;
+    for (int y = 0; y < picture.height(); ++y)
+      for (int x = 0; x < picture.width(); ++x)
+        if (qGray(picture.pixel(x, y)) < 128) {
+          left = qMin(left, x);
+          right = qMax(right, x);
+        }
+    QVERIFY(right > left);
+    QVERIFY2(qAbs((left + right) / 2.0 - 500) < 4,
+             qPrintable(QStringLiteral("%1 to %2").arg(left).arg(right)));
+  }
+
+  void aDrawingDrawsItself() {
+    Canvas canvas;
+    UndoRedoManager history;
+    DrawingTools tools(&canvas, &history);
+    const ToolResult drawn = tools.call("draw", parse(R"({"objects":[
+        {"type":"rectangle","x":50,"y":50,"width":300,"height":100,
+         "stroke":"black","fill":"black","sketch":true},
+        {"type":"line","points":[[50,250],[350,250]],"stroke":"black"},
+        {"type":"text","x":50,"y":300,"text":"Written last",
+         "stroke":"black"}]})"));
+    QVERIFY2(!drawn.isError, qPrintable(textOf(drawn)));
+    QList<QGraphicsItem *> items = canvas.scene()->items(Qt::AscendingOrder);
+    items.erase(
+        std::remove_if(items.begin(), items.end(),
+                       [&canvas](QGraphicsItem *item) {
+                         return item->parentItem() ||
+                                !canvas.layerManager()->findLayerForItem(item);
+                       }),
+        items.end());
+    QCOMPARE(items.size(), 3);
+
+    const DocumentExporter document(canvas.layerManager(), nullptr, Qt::white);
+    const QRectF area(0, 0, 400, 400);
+    AnimationExporter film(document, area, QSize(401, 400));
+    film.setSteps({{{items.at(0)}, 1, 1}, {{items.at(1), items.at(2)}, 3, 2}});
+    const auto inkAt = [&film](qreal time) {
+      const QImage frame = film.frameAt(time);
+      qint64 ink = 0;
+      for (int y = 0; y < frame.height(); ++y)
+        for (int x = 0; x < frame.width(); ++x)
+          ink += 255 - qGray(frame.pixel(x, y));
+      return ink;
+    };
+    // Video cannot have an odd number of pixels.
+    QCOMPARE(film.frameAt(0).size(), QSize(400, 400));
+    QCOMPARE(inkAt(0), qint64(0));
+    QCOMPARE(inkAt(0.9), qint64(0));
+    qint64 before = 0;
+    for (const qreal time : {1.2, 1.5, 2.0, 3.3, 4.0, 4.6, 5.0}) {
+      const qint64 ink = inkAt(time);
+      QVERIFY2(ink > before, qPrintable(QString::number(time)));
+      before = ink;
+    }
+    QCOMPARE(inkAt(2.0), inkAt(2.9));
+    // Finished, it is what any other export shows.
+    QCOMPARE(film.frameAt(60),
+             document.renderImage(area, QSize(400, 400), QImage::Format_RGB32));
+  }
+
+  void videosAreAskedForClearly() {
+    QTemporaryDir dir;
+    Client client;
+    const auto film = [&](const char *steps, const QString &name = "a.mp4") {
+      QJsonObject args = parse(steps);
+      args["path"] = dir.filePath(name);
+      args["hold"] = 0.2;
+      args["fps"] = 10;
+      return client.call("export_animation", args);
+    };
+    QVERIFY(film("{}").isError); // nothing drawn yet
+    QVERIFY(!client
+                 .call("draw", R"({"objects":[
+        {"type":"rectangle","x":50,"y":50,"width":300,"height":100,
+         "label":"Box"},
+        {"type":"line","points":[[50,250],[350,250]]}]})")
+                 .isError);
+    QVERIFY(textOf(film("{}", "a.png")).contains(".mp4"));
+    QVERIFY(client.call("export_animation", {{"path", "a.mp4"}}).isError);
+    if (AnimationExporter::encoder().isEmpty())
+      QSKIP("ffmpeg is not installed");
+
+    const QString box = client.described()["Box"]["id"].toString();
+    QVERIFY(textOf(film(R"({"steps":[{"ids":["nobody"]}]})"))
+                .startsWith("steps[0]"));
+    const QByteArray twice =
+        QStringLiteral(R"({"steps":[{"ids":["%1"]},{"ids":["%1"]}]})")
+            .arg(box)
+            .toUtf8();
+    QVERIFY(textOf(film(twice)).contains("earlier step"));
+
+    ToolResult result = film("{}");
+    QVERIFY2(!result.isError, qPrintable(textOf(result)));
+    QVERIFY(QFileInfo(dir.filePath("a.mp4")).size() > 500);
+    // The box with its label is one step, the line the other.
+    QCOMPARE(result.data["steps"].toArray().size(), 2);
+    const QByteArray timed =
+        QStringLiteral(R"({"steps":[{"ids":["%1"],"at":0.5,"seconds":0.3}]})")
+            .arg(box)
+            .toUtf8();
+    result = film(timed, "b.gif");
+    QVERIFY2(!result.isError, qPrintable(textOf(result)));
+    QCOMPARE(result.data["seconds"].toDouble(), 1.0);
+    QCOMPARE(QDir(dir.path()).entryList(QDir::Files | QDir::Hidden).size(), 2);
+
+    // A text inside the box is its label, but a step can keep it for later.
+    result = client.call("draw", R"({"objects":[
+        {"type":"rectangle","x":50,"y":270,"width":300,"height":100},
+        {"type":"text","x":200,"y":300,"align":"center","text":"later"}]})");
+    QVERIFY2(!result.isError, qPrintable(textOf(result)));
+    const QJsonArray drawn = result.data["drawn"].toArray();
+    QCOMPARE(drawn.size(), 2);
+    const auto idAt = [&drawn](int i) {
+      return drawn.at(i).isObject() ? drawn.at(i)["id"].toString()
+                                    : drawn.at(i).toString();
+    };
+    const QString frame = idAt(0), later = idAt(1);
+    QVERIFY(!later.isEmpty() && !frame.isEmpty() && later != frame);
+    QCOMPARE(client.described()["later"]["id"].toString(), frame);
+    const QByteArray inTurn =
+        QStringLiteral(R"({"steps":[{"ids":["%1"],"seconds":0.2},
+                          {"ids":["%2"],"at":0.6,"seconds":0.2}]})")
+            .arg(frame, later)
+            .toUtf8();
+    result = film(inTurn, "c.gif");
+    QVERIFY2(!result.isError, qPrintable(textOf(result)));
+    QCOMPARE(result.data["seconds"].toDouble(), 1.0);
   }
 
   void handlesAreExplicit() {
