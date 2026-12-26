@@ -80,10 +80,10 @@ older releases ignore it and draw the exact shape.
 | `polygon` | vector polygon | `pen`, `brush`, `fillRule`, `points` |
 | `group` | group (arrows, user groups) | `children` (group-local items) |
 | `text` | rich text | `html`, `defaultColor`, `font`, `textWidth` |
-| `latexText` | text with LaTeX | `text`, `textColor`, `font` |
+| `latexText` | text with LaTeX | `text`, `textColor`, `font`, `wrapWidth` (optional positive width, default `0`), `lineLabel` (optional flag, default `false`) |
 | `textOnPath` | text along a path | `text`, `textColor`, `font`, `pathElements` |
 | `mermaid` | Mermaid diagram | `code`, `theme` |
-| `element` | electronics / architecture element | `elementId`, `key` |
+| `element` | electronics / architecture element | `elementId`, `key`, `label` (optional renamed symbol; built-in label remains if absent) |
 | `wire` | wire between elements | `srcKey srcPin dstKey dstPin pen` |
 | `pixmap` | image | `data` (PNG), `dpr`, `offsetX offsetY`, `transformationMode`, `tint` |
 | `brushStroke` | custom brush-tip stroke | `tip` (shape, angle, spacing, image), `size`, `color`, `strokeOpacity`, `points`, `image` (PNG), `imageX imageY` |
