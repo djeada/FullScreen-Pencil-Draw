@@ -23,6 +23,7 @@
 #include <QPdfWriter>
 #endif
 #include "../src/widgets/raster_layer_item.h"
+#include "../src/widgets/resize_canvas_dialog.h"
 #include "../src/widgets/text_on_path_item.h"
 #include "../src/widgets/tool_panel.h"
 #include "../src/widgets/transform_handle_item.h"
@@ -39,10 +40,12 @@
 #include <QGraphicsPolygonItem>
 #include <QGraphicsProxyWidget>
 #include <QGraphicsRectItem>
+#include <QGridLayout>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSet>
 #include <QSignalSpy>
 #include <QSlider>
 #include <QStandardPaths>
@@ -199,6 +202,36 @@ class TestCanvasInteraction : public QObject {
   Q_OBJECT
 
 private slots:
+  void resizeCanvasAnchorsDescribeTheirPositions() {
+    ResizeCanvasDialog dialog(800, 600);
+    QCOMPARE(dialog.getAnchor(), ResizeCanvasDialog::Center);
+    auto *grid = dialog.findChild<QGridLayout *>();
+    QVERIFY(grid);
+
+    const QStringList names = {"Top left",    "Top center",    "Top right",
+                               "Middle left", "Center",        "Middle right",
+                               "Bottom left", "Bottom center", "Bottom right"};
+    QSet<QString> tips;
+    QList<QPushButton *> buttons;
+    for (int i = 0; i < names.size(); ++i) {
+      auto *cell = grid->itemAtPosition(i / 3, i % 3);
+      QVERIFY(cell);
+      auto *button = qobject_cast<QPushButton *>(cell->widget());
+      QVERIFY(button);
+      QCOMPARE(button->accessibleName(), names[i]);
+      QVERIFY(!button->toolTip().isEmpty());
+      tips.insert(button->toolTip());
+      QCOMPARE(button->isChecked(), i == ResizeCanvasDialog::Center);
+      buttons.append(button);
+    }
+    QCOMPARE(tips.size(), names.size());
+
+    QTest::keyClick(buttons.last(), Qt::Key_Space);
+    QCOMPARE(dialog.getAnchor(), ResizeCanvasDialog::BottomRight);
+    for (auto *button : buttons)
+      QCOMPARE(button->isChecked(), button == buttons.last());
+  }
+
   // Bounding-box resize works along the scene axes even for a rotated item.
   void resizeOfRotatedItemFollowsSceneAxes() {
     QGraphicsScene scene;

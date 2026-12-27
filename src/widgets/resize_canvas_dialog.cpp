@@ -52,10 +52,27 @@ ResizeCanvasDialog::ResizeCanvasDialog(int currentWidth, int currentHeight,
   QGridLayout *anchorLayout = new QGridLayout(anchorGroup);
   anchorLayout->setSpacing(4);
 
+  // Grid order matches the Anchor enum.
+  const struct {
+    QString name;
+    QString toolTip;
+  } anchors[] = {
+      {tr("Top left"), tr("Keep the top left corner fixed")},
+      {tr("Top center"), tr("Keep the midpoint of the top edge fixed")},
+      {tr("Top right"), tr("Keep the top right corner fixed")},
+      {tr("Middle left"), tr("Keep the midpoint of the left edge fixed")},
+      {tr("Center"), tr("Keep the center fixed")},
+      {tr("Middle right"), tr("Keep the midpoint of the right edge fixed")},
+      {tr("Bottom left"), tr("Keep the bottom left corner fixed")},
+      {tr("Bottom center"), tr("Keep the midpoint of the bottom edge fixed")},
+      {tr("Bottom right"), tr("Keep the bottom right corner fixed")},
+  };
   for (int i = 0; i < 9; ++i) {
     anchorButtons_[i] = new QPushButton(this);
     anchorButtons_[i]->setFixedSize(28, 28);
     anchorButtons_[i]->setCheckable(true);
+    anchorButtons_[i]->setAccessibleName(anchors[i].name);
+    anchorButtons_[i]->setToolTip(anchors[i].toolTip);
     anchorButtons_[i]->setProperty("anchorIndex", i);
     connect(anchorButtons_[i], &QPushButton::clicked, this,
             &ResizeCanvasDialog::onAnchorClicked);
