@@ -114,6 +114,36 @@ private slots:
     QCOMPARE(result.height(), 30);
   }
 
+  void scanDocumentVignetteIsCentered_data() {
+    QTest::addColumn<QSize>("size");
+    QTest::newRow("even") << QSize(10, 10);
+    QTest::newRow("odd") << QSize(9, 7);
+    QTest::newRow("mixed") << QSize(8, 5);
+    QTest::newRow("single pixel") << QSize(1, 1);
+  }
+
+  void scanDocumentVignetteIsCentered() {
+    QFETCH(QSize, size);
+    const QImage img = createSolidImage(size.width(), size.height(), Qt::white);
+    ImageFilters::ScanDocumentOptions opts;
+    opts.vignetteEnabled = true;
+    opts.vignetteStrength = 1.0;
+    opts.noiseLevel = 0;
+    opts.sharpenStrength = 0.0;
+
+    const QImage result = ImageFilters::scanDocument(img, opts);
+    QCOMPARE(result.size(), size);
+    if (size == QSize(1, 1)) {
+      QCOMPARE(result, img);
+      return;
+    }
+
+    QCOMPARE(result, result.mirrored(true, false));
+    QCOMPARE(result, result.mirrored(false, true));
+    QVERIFY(qRed(result.pixel(size.width() / 2, size.height() / 2)) >
+            qRed(result.pixel(0, 0)));
+  }
+
   // --- adjustLevels tests ---
 
   void adjustLevelsReturnsNullImageUnchanged() {
