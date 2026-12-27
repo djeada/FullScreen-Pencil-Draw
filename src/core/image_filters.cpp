@@ -281,8 +281,8 @@ QImage scanDocument(const QImage &source, const ScanDocumentOptions &opts) {
     for (int y = 0; y < h; ++y) {
       auto *row = reinterpret_cast<QRgb *>(result.scanLine(y));
       for (int x = 0; x < w; ++x) {
-        double dx = x - cx;
-        double dy = y - cy;
+        double dx = (x + 0.5) - cx;
+        double dy = (y + 0.5) - cy;
         double dist = std::sqrt(dx * dx + dy * dy) / maxDist;
         double factor = 1.0 - std::max(0.0, (dist - 0.6) / 0.4) * darkMax;
         int r = static_cast<int>(qRed(row[x]) * factor);
