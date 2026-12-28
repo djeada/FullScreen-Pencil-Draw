@@ -3575,8 +3575,8 @@ void Canvas::openFile() {
   if (fileName.endsWith(".svg", Qt::CaseInsensitive)) {
     // Drop it in the middle of the view (the default position is the scene
     // origin, which put most of the image off the canvas).
-    importSvg(fileName, mapToScene(viewport()->rect().center()));
-    RecentFilesManager::instance().addRecentFile(fileName);
+    if (importSvg(fileName, mapToScene(viewport()->rect().center())))
+      RecentFilesManager::instance().addRecentFile(fileName);
     return;
   }
 #endif
@@ -3604,8 +3604,8 @@ void Canvas::openRecentFile(const QString &filePath) {
   }
 #ifdef HAVE_QT_SVG
   if (filePath.endsWith(".svg", Qt::CaseInsensitive)) {
-    importSvg(filePath, mapToScene(viewport()->rect().center()));
-    RecentFilesManager::instance().addRecentFile(filePath);
+    if (importSvg(filePath, mapToScene(viewport()->rect().center())))
+      RecentFilesManager::instance().addRecentFile(filePath);
     return;
   }
 #endif
@@ -7177,15 +7177,16 @@ void Canvas::exportSelectionToTIFF() {
                        "TIFF", QImage::Format_ARGB32, Qt::transparent);
 }
 
-void Canvas::importSvg(const QString &filePath, const QPointF &position) {
+bool Canvas::importSvg(const QString &filePath, const QPointF &position) {
   if (!activeLayerAcceptsNewItems())
-    return;
+    return false;
 #ifndef HAVE_QT_SVG
   Q_UNUSED(filePath)
   Q_UNUSED(position)
   QMessageBox::information(this, "SVG Import Unavailable",
                            "SVG import requires the Qt SVG module, which was "
                            "not found at build time.");
+  return false;
 #else
   QSvgRenderer renderer(filePath);
   if (!renderer.isValid()) {
@@ -7194,7 +7195,7 @@ void Canvas::importSvg(const QString &filePath, const QPointF &position) {
         QString("Failed to load SVG from '%1'.\n\nThe file may be corrupted or "
                 "not a valid SVG.")
             .arg(QFileInfo(filePath).fileName()));
-    return;
+    return false;
   }
 
   QSize svgSize = renderer.defaultSize();
@@ -7221,6 +7222,7 @@ void Canvas::importSvg(const QString &filePath, const QPointF &position) {
     scene_->addItem(pixmapItem);
   }
   addDrawAction(pixmapItem);
+  return true;
 #endif
 }
 

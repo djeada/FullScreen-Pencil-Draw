@@ -867,7 +867,7 @@ private:
   /// Delete objects with their labels and wires, as one undo step.
   void deleteItems(const QList<QGraphicsItem *> &items);
   bool hasNonNormalBlendModes() const;
-  void importSvg(const QString &filePath, const QPointF &position = QPointF());
+  bool importSvg(const QString &filePath, const QPointF &position = QPointF());
 
   // Pre-transform state for undo/redo of all selected items
   struct ItemPreTransformState {
