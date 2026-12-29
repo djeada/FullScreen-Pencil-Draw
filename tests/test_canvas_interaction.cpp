@@ -12,6 +12,7 @@
 #include "../src/core/raster_surface.h"
 #include "../src/core/recent_files_manager.h"
 #include "../src/core/recovery_store.h"
+#include "../src/core/theme_manager.h"
 #include "../src/widgets/brush_stroke_item.h"
 #include "../src/widgets/canvas.h"
 #include "../src/widgets/electronics_elements.h"
@@ -32,6 +33,7 @@
 #include "../src/windows/main_window.h"
 #include <QApplication>
 #include <QClipboard>
+#include <QColorDialog>
 #include <QComboBox>
 #include <QFile>
 #include <QGraphicsEllipseItem>
@@ -43,6 +45,7 @@
 #include <QGraphicsProxyWidget>
 #include <QGraphicsRectItem>
 #include <QGridLayout>
+#include <QLabel>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPushButton>
@@ -55,6 +58,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
+#include <QToolButton>
 #include <QTreeWidget>
 
 namespace {
@@ -1745,6 +1749,45 @@ private slots:
       QCOMPARE(stop.second.alpha(), 80);
     canvas.undoLastAction();
     QCOMPARE(diamond->brush(), gradient);
+  }
+
+  void colorPreviewTooltipShowsTheCurrentHexValue() {
+    ToolPanel panel;
+    QLabel *preview = nullptr;
+    for (QLabel *label : panel.findChildren<QLabel *>()) {
+      if (label->toolTip().contains("(K)"))
+        preview = label;
+    }
+    QVERIFY(preview);
+    QVERIFY(preview->toolTip().contains("#ffffff"));
+
+    QToolButton *red = nullptr;
+    for (QToolButton *swatch :
+         panel.findChildren<QToolButton *>("colorSwatch")) {
+      if (swatch->toolTip() == "Red")
+        red = swatch;
+    }
+    QVERIFY(red);
+    red->click();
+    QVERIFY(preview->toolTip().contains("#e03131"));
+    QVERIFY(preview->toolTip().contains("(K)"));
+
+    // Clicking the preview still opens the picker.
+    QTimer::singleShot(0, &panel, [] {
+      auto *dialog =
+          qobject_cast<QColorDialog *>(QApplication::activeModalWidget());
+      QVERIFY(dialog);
+      dialog->setCurrentColor(QColor("#12ab9f"));
+      dialog->accept();
+    });
+    QTest::mouseClick(preview, Qt::LeftButton);
+    QVERIFY(preview->toolTip().contains("#12ab9f"));
+    QVERIFY(!preview->toolTip().contains("#e03131"));
+
+    ThemeManager::instance().toggleTheme();
+    const QString afterThemeChange = preview->toolTip();
+    ThemeManager::instance().toggleTheme();
+    QVERIFY(afterThemeChange.contains("#12ab9f"));
   }
 
   void toolbarStyleChangesApplyToTheSelectionAndUndo() {

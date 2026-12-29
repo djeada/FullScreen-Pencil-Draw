@@ -275,7 +275,6 @@ ToolPanel::ToolPanel(QWidget *parent)
       border: 2px solid #3b82f6;
     }
   )");
-  colorPreview->setToolTip("Click to pick color (K)");
   colorPreview->setCursor(Qt::PointingHandCursor);
   colorPreview->installEventFilter(this);
   colorLayout->addWidget(colorPreview);
@@ -1080,6 +1079,8 @@ void ToolPanel::updateColorDisplay(const QColor &color) {
   )")
           .arg(color.name())
           .arg(darkTheme ? "rgba(255, 244, 230, 0.16)" : "#ddcfbc"));
+  colorPreview->setToolTip(
+      tr("%1 - Click to pick color (K)").arg(color.name()));
   if (brushPreview_) {
     brushPreview_->setBrushColor(color);
   }
