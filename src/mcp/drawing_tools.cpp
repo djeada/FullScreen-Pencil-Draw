@@ -788,8 +788,8 @@ ToolResult DrawingTools::save(const QJsonObject &args) {
   const ExportFormat format = DocumentExporter::formatForFileName(path);
   if (format == ExportFormat::Unknown && QDir::isAbsolutePath(path))
     return ToolResult::error(
-        QStringLiteral("The ending must be one of .fspd, .png, .jpg, .webp, "
-                       ".tiff, .bmp, .pdf or .svg."));
+        QStringLiteral("The ending must be one of .fspd, .png, .jpg, .jpeg, "
+                       ".webp, .tif, .tiff, .bmp, .pdf or .svg."));
   if (const QString why = pathProblem(path, args["overwrite"].toBool());
       !why.isEmpty())
     return ToolResult::error(why);

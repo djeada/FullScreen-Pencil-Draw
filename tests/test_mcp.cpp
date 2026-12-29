@@ -644,8 +644,23 @@ private slots:
                      textOf(saved).contains("WebP"),
                  qPrintable(textOf(saved)));
     QVERIFY(client.call("save_drawing", {{"path", "relative.png"}}).isError);
-    QVERIFY(
-        client.call("save_drawing", {{"path", dir.filePath("a.xyz")}}).isError);
+    const QString unknown = dir.filePath("a.xyz");
+    result = client.call("save_drawing", {{"path", unknown}});
+    QVERIFY(result.isError);
+    const QString hint = textOf(result);
+    for (const char *extension : {".jpg", ".jpeg", ".tif", ".tiff"})
+      QVERIFY2(hint.contains(QString::fromLatin1(extension) + ','),
+               qPrintable(hint));
+    QVERIFY(!QFileInfo::exists(unknown));
+
+    // The public tool description should advertise the same aliases.
+    QString description;
+    for (const QJsonValue &tool : DrawingTools::catalogue())
+      if (tool.toObject()["name"] == "save_drawing")
+        description = tool.toObject()["description"].toString();
+    for (const char *extension : {".jpg", ".jpeg", ".tif", ".tiff"})
+      QVERIFY2(description.contains(QString::fromLatin1(extension) + ','),
+               qPrintable(description));
     QVERIFY(client
                 .call("save_drawing",
                       {{"path", dir.filePath("no/such/folder.png")}})

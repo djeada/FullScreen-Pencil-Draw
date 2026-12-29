@@ -81,7 +81,7 @@
     {
       "name": "save_drawing",
       "title": "Save or export",
-      "description": "Write the drawing to a file; the ending decides the format. .fspd stays editable; .png, .jpg, .webp, .tiff, .bmp, .pdf and .svg are exports. An existing file is only replaced with overwrite: true.",
+      "description": "Write the drawing to a file; the ending decides the format. .fspd stays editable; .png, .jpg, .jpeg, .webp, .tif, .tiff, .bmp, .pdf and .svg are exports. An existing file is only replaced with overwrite: true.",
       "inputSchema": {
         "type": "object", "additionalProperties": false, "required": ["drawing", "path"],
         "properties": {
