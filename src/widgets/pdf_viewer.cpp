@@ -1041,10 +1041,11 @@ void PdfViewer::zoomReset() {
 }
 
 void PdfViewer::setZoomPercent(double zoomPercent) {
-  // Clamp rather than ignore: the zoom box would show a value not in effect.
+  // The minimum is 10% of the printed size, not 10% of the rendered bitmap.
   fit_ = Fit::None;
-  currentZoom_ =
-      qBound(MIN_ZOOM, zoomPercent / 100.0 * actualSizeZoom(), MAX_ZOOM);
+  const double actualSize = actualSizeZoom();
+  currentZoom_ = qBound(MIN_ZOOM * actualSize, zoomPercent / 100.0 * actualSize,
+                        MAX_ZOOM);
   renderCurrentPage();
   applyViewTransform();
   emit zoomChanged(zoomLevel());
@@ -1125,7 +1126,7 @@ void PdfViewer::setMode(Mode mode) {
 
 void PdfViewer::applyZoom(double factor) {
   double newZoom = currentZoom_ * factor;
-  if (newZoom > MAX_ZOOM || newZoom < MIN_ZOOM) {
+  if (newZoom > MAX_ZOOM || newZoom < MIN_ZOOM * actualSizeZoom()) {
     return;
   }
   fit_ = Fit::None;
