@@ -39,6 +39,7 @@
 #include <QPainter>
 #include <QPixmap>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QShortcut>
 #include <QSpinBox>
@@ -2590,12 +2591,19 @@ void MainWindow::setupPdfToolBar() {
           &MainWindow::onPdfZoomComboChanged);
   // Typed values are applied on Enter; don't pile them up as new presets.
   _pdfZoomCombo->setInsertPolicy(QComboBox::NoInsert);
+  _pdfZoomCombo->setCompleter(nullptr); // Don't complete "10" to "100%".
   connect(_pdfZoomCombo->lineEdit(), &QLineEdit::returnPressed, this, [this]() {
-    QString text = _pdfZoomCombo->currentText().remove('%');
+    if (!_pdfViewer)
+      return;
+    static const QRegularExpression zoomPattern(QStringLiteral("^([0-9]+)%?$"));
+    const auto match =
+        zoomPattern.match(_pdfZoomCombo->currentText().trimmed());
     bool ok;
-    int zoom = text.toInt(&ok);
-    if (ok && zoom >= 10 && zoom <= 500 && _pdfViewer) {
+    const int zoom = match.captured(1).toInt(&ok);
+    if (ok && zoom >= 10 && zoom <= 500) {
       _pdfViewer->setZoomPercent(zoom);
+    } else {
+      updatePdfZoomCombo(_pdfViewer->zoomLevel());
     }
   });
   _pdfToolBar->addWidget(_pdfZoomCombo);

@@ -14,6 +14,7 @@
 #include "../src/widgets/transform_handle_item.h"
 #include "../src/windows/main_window.h"
 #include <QApplication>
+#include <QComboBox>
 #include <QFile>
 #include <QGraphicsPathItem>
 #include <QGraphicsRectItem>
@@ -29,6 +30,7 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QToolBar>
 #include <QTreeWidget>
 
 namespace {
@@ -505,6 +507,60 @@ private slots:
     QTRY_VERIFY(redOnFirst());
     viewer->undo();
     QTRY_VERIFY(!redOnFirst());
+  }
+
+  void typedPdfZoomKeepsTheFieldInSyncWithTheViewer() {
+    QTemporaryDir dir;
+    MainWindow window;
+    window.resize(1400, 900);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    window.openPath(writePdf(dir, "zoom.pdf", {QSize(200, 300)}));
+    QApplication::processEvents();
+
+    auto *viewer = window.findChild<PdfViewer *>();
+    auto *toolbar = window.findChild<QToolBar *>("pdfToolBar");
+    QVERIFY(viewer && viewer->hasPdf() && toolbar);
+    auto *combo = toolbar->findChild<QComboBox *>();
+    QVERIFY(combo && combo->lineEdit());
+    const int presets = combo->count();
+    combo->setFocus();
+    auto enter = [combo](const QString &text) {
+      combo->clearEditText();
+      QTest::keyClicks(combo, text);
+      QTest::keyClick(combo, Qt::Key_Return);
+    };
+
+    // Restore the displayed percentage without rounding the actual zoom.
+    viewer->setZoomPercent(137.4);
+    QSignalSpy changes(viewer, &PdfViewer::zoomChanged);
+    for (const auto *text : {"1%25", "abc", "9", "501", "125%%", "12.5", "5",
+                             ""}) {
+      enter(text);
+      QCOMPARE(combo->currentText(), QString("137%"));
+      QCOMPARE(viewer->zoomLevel(), 137.4);
+    }
+    QVERIFY(changes.isEmpty());
+
+    enter("125");
+    QCOMPARE(combo->currentText(), QString("125%"));
+    QCOMPARE(qRound(viewer->zoomLevel()), 125);
+    enter("10");
+    QCOMPARE(combo->currentText(), QString("10%"));
+    QCOMPARE(qRound(viewer->zoomLevel()), 10);
+    viewer->zoomIn();
+    QVERIFY(viewer->zoomLevel() > 10);
+    enter("125%");
+    QCOMPARE(qRound(viewer->zoomLevel()), 125);
+    enter("500");
+    QCOMPARE(qRound(viewer->zoomLevel()), 500);
+    QCOMPARE(combo->count(), presets);
+
+    const int index = combo->findText("75%");
+    QVERIFY(index >= 0);
+    combo->setCurrentIndex(index);
+    emit combo->activated(index);
+    QCOMPARE(qRound(viewer->zoomLevel()), 75);
   }
 
   void aPdfGetsTheWholeWidthAndIsRemembered() {
