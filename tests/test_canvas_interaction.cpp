@@ -10,6 +10,7 @@
 #include "../src/core/layer.h"
 #include "../src/core/project_serializer.h"
 #include "../src/core/raster_surface.h"
+#include "../src/core/recent_files_manager.h"
 #include "../src/core/recovery_store.h"
 #include "../src/widgets/brush_stroke_item.h"
 #include "../src/widgets/canvas.h"
@@ -32,6 +33,7 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QComboBox>
+#include <QFile>
 #include <QGraphicsEllipseItem>
 #include <QGraphicsItemGroup>
 #include <QGraphicsLineItem>
@@ -44,6 +46,7 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QScrollArea>
 #include <QSet>
 #include <QSignalSpy>
@@ -2564,6 +2567,58 @@ private slots:
     QApplication::sendEvent(canvas.viewport(), &drop);
     QTRY_COMPARE(canvas.currentFilePath(), file);
   }
+
+#ifdef HAVE_QT_SVG
+  void onlySuccessfulSvgImportsUpdateRecentFiles() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath("drawing.svg");
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QVERIFY(file.write("not an SVG") > 0);
+    file.close();
+
+    Canvas canvas;
+    showCanvas(canvas);
+    auto &recent = RecentFilesManager::instance();
+    // Removing the test paths alone would lose any evicted entries.
+    const QStringList original = recent.recentFiles();
+    const auto restore = qScopeGuard([&]() {
+      recent.clearRecentFiles();
+      for (auto it = original.crbegin(); it != original.crend(); ++it)
+        recent.addRecentFile(*it);
+    });
+    QSignalSpy changed(&recent, &RecentFilesManager::recentFilesChanged);
+    answerNextMessageBox(QMessageBox::Ok);
+    canvas.openRecentFile(path);
+    QCOMPARE(recent.recentFiles(), original);
+    QCOMPARE(changed.count(), 0);
+
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    const QByteArray svg = "<svg xmlns='http://www.w3.org/2000/svg' "
+                           "width='16' height='16'>"
+                           "<rect width='16' height='16'/></svg>";
+    QCOMPARE(file.write(svg), svg.size());
+    file.close();
+    recent.addRecentFile(path);
+    recent.addRecentFile(dir.filePath("newer.png"));
+    const QStringList before = recent.recentFiles();
+    changed.clear();
+    Layer *layer = canvas.layerManager()->activeLayer();
+    QVERIFY(layer);
+    layer->setLocked(true);
+    canvas.openRecentFile(path);
+    QCOMPARE(recent.recentFiles(), before);
+    QCOMPARE(changed.count(), 0);
+
+    layer->setLocked(false);
+    canvas.openRecentFile(path);
+    QCOMPARE(countItems<QGraphicsPixmapItem>(canvas.scene()), 1);
+    QCOMPARE(changed.count(), 1);
+    QCOMPARE(recent.recentFiles().value(0), path);
+    QCOMPARE(recent.recentFiles().count(path), 1);
+  }
+#endif
 
   void colorSelectOnOpenedPhotoSurvivesNewCanvas() {
     QTemporaryDir dir;
