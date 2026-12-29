@@ -766,10 +766,12 @@ void ElementBankPanel::switchDomain(int index) {
 }
 
 void ElementBankPanel::buildContent() {
-  // Remove old content, remembering which categories were folded away.
+  // Remove old content, remembering which categories were folded away. Search
+  // results are always unfolded, so they say nothing about the user's choice.
   while (contentLayout_->count()) {
     QLayoutItem *item = contentLayout_->takeAt(0);
-    if (auto *section = qobject_cast<CategorySection *>(item->widget())) {
+    auto *section = qobject_cast<CategorySection *>(item->widget());
+    if (section && !showsSearchResults_) {
       if (section->isCollapsed())
         collapsedCategories_.insert(section->title());
       else
@@ -783,7 +785,7 @@ void ElementBankPanel::buildContent() {
   }
 
   // Group elements by category, preserving insertion order.
-  const bool searching = !searchEdit_->text().trimmed().isEmpty();
+  showsSearchResults_ = !searchEdit_->text().trimmed().isEmpty();
   const QVector<ElementInfo> all = visibleElements();
   QVector<QString> orderedCategories;
   QHash<QString, QVector<ElementInfo>> groups;
@@ -798,7 +800,7 @@ void ElementBankPanel::buildContent() {
     connect(section, &CategorySection::elementClicked, this,
             &ElementBankPanel::elementSelected);
     // Search results are always shown unfolded.
-    if (!searching && collapsedCategories_.contains(cat))
+    if (!showsSearchResults_ && collapsedCategories_.contains(cat))
       section->setCollapsed(true);
     contentLayout_->addWidget(section);
   }

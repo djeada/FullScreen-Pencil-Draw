@@ -10,6 +10,7 @@
 #include "../src/widgets/attachments.h"
 #include "../src/widgets/canvas.h"
 #include "../src/widgets/command_palette.h"
+#include "../src/widgets/element_bank_panel.h"
 #include "../src/widgets/latex_text_item.h"
 #include "../src/widgets/raster_layer_item.h"
 #include "../src/widgets/search_bar.h"
@@ -29,6 +30,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTextEdit>
+#include <QToolButton>
 #include <algorithm>
 #include <cmath>
 
@@ -1671,6 +1673,48 @@ private slots:
     Canvas empty;
     show(empty);
     QVERIFY(!empty.tidyDiagram(std::nullopt));
+  }
+
+  void searchingElementsKeepsCategoriesFolded() {
+    ElementBankPanel panel;
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    auto *search = panel.findChild<QLineEdit *>("elementSearch");
+    QVERIFY(search);
+    const auto section = [&panel](const QString &title) -> CategorySection * {
+      // Every edit rebuilds the list; drop the sections it replaced.
+      QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+      for (auto *found : panel.findChildren<CategorySection *>())
+        if (found->title() == title)
+          return found;
+      return nullptr;
+    };
+    const auto folded = [&section](const QString &title) {
+      return section(title)->isCollapsed();
+    };
+    QVERIFY(section("People") && section("Backend"));
+    section("People")->setCollapsed(true);
+
+    // Results unfold while searching, and Esc brings the folding back.
+    QTest::keyClicks(search, "user");
+    QVERIFY(section("People"));
+    QVERIFY(!folded("People"));
+    QTest::keyClick(search, Qt::Key_Escape);
+    QVERIFY(search->text().isEmpty());
+    QVERIFY(folded("People"));
+    QVERIFY(!folded("Backend"));
+
+    // A change made in the full list survives the next search, this time
+    // ended with the clear button.
+    section("People")->setCollapsed(false);
+    section("Backend")->setCollapsed(true);
+    QTest::keyClicks(search, "user");
+    auto *clear = search->findChild<QToolButton *>();
+    QVERIFY(clear);
+    clear->click();
+    QVERIFY(search->text().isEmpty());
+    QVERIFY(!folded("People"));
+    QVERIFY(folded("Backend"));
   }
 };
 

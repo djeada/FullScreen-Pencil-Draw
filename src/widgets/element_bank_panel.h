@@ -200,6 +200,7 @@ private:
   QVBoxLayout *contentLayout_;
   Domain currentDomain_ = Domain::Architecture;
   QSet<QString> collapsedCategories_; ///< survives rebuilding the list
+  bool showsSearchResults_ = false;   ///< whether the list is a search result
 };
 
 #endif // ELEMENT_BANK_PANEL_H
