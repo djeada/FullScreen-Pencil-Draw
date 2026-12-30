@@ -27,3 +27,6 @@ Networking, layers, stacking order, groups, raster images.
 - Is comparing all objects fast enough with 5,000 of them?
 - Can deserializeItem keep the original ItemId?
 - Do any edits bypass addAction?
+- registerItem assigns a new ID if the preferred one is taken. How should
+  an incoming edit replace an object while keeping its ID, layer, stacking
+  order and local undo? This includes objects parked for undo.
