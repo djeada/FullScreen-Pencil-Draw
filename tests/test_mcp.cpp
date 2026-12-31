@@ -338,6 +338,40 @@ private slots:
     QCOMPARE(client.described().size(), int(objects.size()));
   }
 
+  void describedInPages() {
+    Client client;
+    const ToolResult drawn = client.call("draw", R"({"objects":[
+      {"type":"rectangle","x":0,"y":0,"width":80,"height":60},
+      {"type":"rectangle","x":200,"y":0,"width":80,"height":60},
+      {"type":"rectangle","x":400,"y":0,"width":80,"height":60}
+    ]})");
+    QVERIFY2(!drawn.isError, qPrintable(textOf(drawn)));
+    const auto idsOf = [](const ToolResult &page) {
+      QStringList ids;
+      for (const QJsonValue &object : page.data["objects"].toArray())
+        ids << object.toObject()["id"].toString();
+      return ids;
+    };
+
+    const ToolResult whole = client.call("describe_drawing", "{}");
+    QCOMPARE(idsOf(whole).size(), 3);
+    QVERIFY(!whole.data.contains("more_from_offset"));
+
+    const ToolResult first = client.call("describe_drawing", {{"limit", 2}});
+    QCOMPARE(idsOf(first).size(), 2);
+    QCOMPARE(first.data["total"].toInt(), 3);
+    QCOMPARE(first.data["more_from_offset"].toInt(), 2);
+
+    const ToolResult last = client.call(
+        "describe_drawing",
+        {{"limit", 2}, {"offset", first.data["more_from_offset"]}});
+    QCOMPARE(idsOf(last).size(), 1);
+    QCOMPARE(last.data["total"].toInt(), 3);
+    QVERIFY(!last.data.contains("more_from_offset"));
+
+    QCOMPARE(idsOf(first) + idsOf(last), idsOf(whole));
+  }
+
   void mistakesDrawNothing_data() {
     QTest::addColumn<QByteArray>("object");
     QTest::addColumn<QString>("says");
