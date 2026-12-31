@@ -22,6 +22,7 @@
 #include <QGraphicsRectItem>
 #include <QJsonDocument>
 #include <QPainter>
+#include <QProcess>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
@@ -872,6 +873,63 @@ private slots:
     // Finished, it is what any other export shows.
     QCOMPARE(film.frameAt(60),
              document.renderImage(area, QSize(400, 400), QImage::Format_RGB32));
+  }
+
+  void onlyAWebmStaysSeeThrough() {
+    if (AnimationExporter::encoder().isEmpty())
+      QSKIP("ffmpeg is not installed");
+    Canvas canvas;
+    UndoRedoManager history;
+    DrawingTools tools(&canvas, &history);
+    const ToolResult drawn = tools.call("draw", parse(R"({"objects":[
+        {"type":"rectangle","x":30,"y":30,"width":40,"height":40,
+         "stroke":"black","fill":"black"}]})"));
+    QVERIFY2(!drawn.isError, qPrintable(textOf(drawn)));
+    QTemporaryDir dir;
+
+    struct Alpha {
+      int corner = -1, middle = -1;
+      QStringList warnings;
+    };
+    const auto filmed = [&](const QColor &page, const QString &name) {
+      const DocumentExporter document(canvas.layerManager(), nullptr, page);
+      const AnimationExporter film(document, QRectF(0, 0, 100, 100),
+                                   QSize(100, 100));
+      const ExportResult outcome = film.write(dir.filePath(name), 5, 0.4);
+      Alpha alpha;
+      if (!outcome.ok)
+        return alpha;
+      alpha.warnings = outcome.warnings;
+      // Only libvpx reads the alpha of a VP9 video back.
+      QStringList read{"-loglevel", "error"};
+      if (name.endsWith(".webm"))
+        read << "-c:v" << "libvpx-vp9";
+      read << "-i" << dir.filePath(name) << "-frames:v" << "1" << "-f"
+           << "rawvideo" << "-pix_fmt" << "rgba" << "-";
+      QProcess decoder;
+      decoder.start(AnimationExporter::encoder(), read);
+      decoder.waitForFinished(-1);
+      const QByteArray pixels = decoder.readAllStandardOutput();
+      if (pixels.size() == 100 * 100 * 4) {
+        alpha.corner = uchar(pixels.at(3));
+        alpha.middle = uchar(pixels.at((50 * 100 + 50) * 4 + 3));
+      }
+      return alpha;
+    };
+
+    const Alpha webm = filmed(Qt::transparent, "clear.webm");
+    QVERIFY2(webm.corner >= 0 && webm.corner < 10,
+             qPrintable(QString::number(webm.corner)));
+    QVERIFY2(webm.middle > 245, qPrintable(QString::number(webm.middle)));
+    QVERIFY(webm.warnings.isEmpty());
+
+    const Alpha mp4 = filmed(Qt::transparent, "clear.mp4");
+    QCOMPARE(mp4.corner, 255);
+    QCOMPARE(mp4.warnings.size(), 1);
+
+    const Alpha white = filmed(Qt::white, "white.webm");
+    QCOMPARE(white.corner, 255);
+    QVERIFY(white.warnings.isEmpty());
   }
 
   void videosAreAskedForClearly() {

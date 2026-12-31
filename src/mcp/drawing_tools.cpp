@@ -963,10 +963,13 @@ ToolResult DrawingTools::animate(const QJsonObject &args) {
     times.append(QJsonObject{
         {"from", std::round(step.start * 100) / 100},
         {"to", std::round((step.start + step.seconds) * 100) / 100}});
-  return ToolResult::json({{"path", path},
-                           {"bytes", QFileInfo(path).size()},
-                           {"seconds", std::round(seconds * 100) / 100},
-                           {"steps", times}});
+  QJsonObject about{{"path", path},
+                    {"bytes", QFileInfo(path).size()},
+                    {"seconds", std::round(seconds * 100) / 100},
+                    {"steps", times}};
+  if (!outcome.warnings.isEmpty())
+    about["notes"] = QJsonArray::fromStringList(outcome.warnings);
+  return ToolResult::json(about);
 }
 
 // ---------------------------------------------------------------------------

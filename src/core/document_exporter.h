@@ -78,6 +78,7 @@ public:
   void setPageRect(const QRectF &rect) { pageRect_ = rect; }
   /// Fill behind everything; Qt::transparent for a transparent export.
   void setBackground(const QColor &color) { background_ = color; }
+  const QColor &background() const { return background_; }
   /// How much of each object has been drawn so far, from 0 to 1. Only
   /// renderImage() looks at it; without it everything is there.
   void setProgress(std::function<qreal(const QGraphicsItem *)> progress) {
