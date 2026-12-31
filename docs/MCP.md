@@ -85,6 +85,11 @@ can use any installed font.
 The files the tools read and write are whatever paths the assistant names, with
 your permissions. Most clients ask before a tool is used.
 
+Replies to `draw`, `draw_diagram`, `edit_objects`, `describe_drawing` and
+`save_drawing` list `problems` when words overlap other words, cross the edge
+of a shape or a line, or something leaves the page. A rectangle, ellipse or
+diamond too small for its label is made larger, and `notes` says so.
+
 ## For developers
 
 The code is in `src/mcp`:
@@ -97,6 +102,8 @@ The code is in `src/mcp`:
 - `assistant_host` keeps the drawings behind the handles and runs the loop on
   standard input and output.
 - `window_link` connects the server process to the running app.
+
+What counts as a layout problem is in `layout_check`.
 
 The hand-drawn look is in `src/core/sketch_look`, and the videos are made by
 `src/core/animation_exporter` with `src/widgets/partial_painting`.

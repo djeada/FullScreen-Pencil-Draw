@@ -24,6 +24,7 @@
 #include "../widgets/raster_layer_item.h"
 #include "../widgets/text_on_path_item.h"
 #include "../widgets/wire_item.h"
+#include "layout_check.h"
 #include <QApplication>
 #include <QDir>
 #include <QFile>
@@ -169,7 +170,7 @@ QRectF frameOf(QGraphicsItem *item) {
     return QRectF(l.p1(), l.p2()).normalized();
   }
   return Attachments::isShape(item) ? Attachments::outline(item).boundingRect()
-                                    : item->sceneBoundingRect();
+                                    : Attachments::wordsRect(item);
 }
 
 /// Where the way from @p inside to @p towards leaves @p outline.
@@ -183,6 +184,21 @@ QPointF wayOut(const QPainterPath &outline, QPointF inside, QPointF towards) {
     (outline.contains(middle) ? inside : towards) = middle;
   }
   return inside;
+}
+
+/// Tells that a shape was made larger than asked.
+QString grownNote(const QString &type, const QString &words,
+                  const QRectF &asked, const QRectF &made) {
+  QString said = words.simplified();
+  if (said.size() > 30)
+    said = said.left(29) + QChar(0x2026);
+  return QStringLiteral("The %1 \"%2\" was made %3 x %4 instead of %5 x %6 "
+                        "so that its label fits.")
+      .arg(type, said)
+      .arg(made.width())
+      .arg(made.height())
+      .arg(asked.width())
+      .arg(asked.height());
 }
 
 /// From edge to edge; @p aside keeps parallel arrows apart.
@@ -722,6 +738,7 @@ ToolResult DrawingTools::describe(const QJsonObject &args) {
     if (canvas_->hasArea())
       about["user_marked_area"] = toJson(canvas_->area().boundingRect());
   }
+  addProblems(about, all);
   return ToolResult::json(about);
 }
 
@@ -836,6 +853,7 @@ ToolResult DrawingTools::save(const QJsonObject &args) {
   QJsonObject about{{"path", path}, {"bytes", QFileInfo(path).size()}};
   if (!notes.isEmpty())
     about["notes"] = QJsonArray::fromStringList(notes);
+  addProblems(about, objects());
   return ToolResult::json(about);
 }
 
@@ -1104,6 +1122,28 @@ void DrawingTools::applyLook(QGraphicsItem *item, const Look &look) {
     box->setCornerRadius(*look.rounded ? BoxItem::kRounded : 0);
 }
 
+void DrawingTools::addProblems(QJsonObject &reply,
+                               const QList<QGraphicsItem *> &changed) const {
+  const QStringList found = LayoutCheck::problems(
+      objects(), changed,
+      canvas_->hasPage() ? canvas_->scene_->sceneRect() : QRectF(),
+      [this](QGraphicsItem *item) {
+        return QStringLiteral("%1 %2").arg(kindOf(item), idOf(item));
+      });
+  if (!found.isEmpty())
+    reply["problems"] = QJsonArray::fromStringList(found);
+}
+
+QRectF DrawingTools::roomForLabel(const QString &type, const QRectF &box,
+                                  const QString &words, const QFont &font,
+                                  const Look &look) {
+  LatexTextItem probe;
+  probe.setFont(font);
+  probe.setText(words);
+  applyLook(&probe, look);
+  return LayoutCheck::roomFor(type, box, probe);
+}
+
 QGraphicsItem *DrawingTools::add(QGraphicsItem *item) {
   item->setFlags(QGraphicsItem::ItemIsSelectable |
                  QGraphicsItem::ItemIsMovable);
@@ -1318,6 +1358,8 @@ ToolResult DrawingTools::draw(const QJsonObject &args) {
   QJsonArray made;
   QRectF area;
   QList<QGraphicsItem *> written; // arrows with words on them
+  QList<QGraphicsItem *> fresh;
+  QStringList notes;
   for (const Planned &one : std::as_const(plan)) {
     const QPointF corner(one.from["x"].toDouble(), one.from["y"].toDouble());
     const QString label = one.from["label"].toString();
@@ -1332,12 +1374,13 @@ ToolResult DrawingTools::draw(const QJsonObject &args) {
       applyLook(text, one.look);
       if (one.from.contains("width"))
         text->setWrapWidth(one.from["width"].toDouble());
-      QPointF anchor = text->boundingRect().topLeft();
+      // The place is that of the words: the item has a margin around them.
+      QPointF anchor = text->visibleRect().topLeft();
       const QString align = one.from["align"].toString();
       if (align == QLatin1String("center"))
         anchor.setX(text->visibleCentre().x());
       else if (align == QLatin1String("right"))
-        anchor.setX(text->boundingRect().right());
+        anchor.setX(text->visibleRect().right());
       text->setPos(corner - anchor);
       item = add(text);
       text->setProperty("editUndoText", words);
@@ -1407,7 +1450,16 @@ ToolResult DrawingTools::draw(const QJsonObject &args) {
       applyLook(polygon, one.look);
       item = add(polygon);
     } else if (!item) {
-      item = addShape(one.type, toRect(one.from), one.look);
+      QRectF box = toRect(one.from);
+      if (!label.trimmed().isEmpty()) {
+        const QRectF room = roomForLabel(one.type, box, label,
+                                         QFont(kFont, kTextSize), one.look);
+        if (room != box.normalized()) {
+          notes << grownNote(one.type, label, box, room);
+          box = room;
+        }
+      }
+      item = addShape(one.type, box, one.look);
     }
     if (!label.trimmed().isEmpty() && !labelled) {
       addLabel(item, label, one.look);
@@ -1425,11 +1477,16 @@ ToolResult DrawingTools::draw(const QJsonObject &args) {
     for (auto it = place.begin(); it != place.end(); ++it)
       about[it.key()] = it.value();
     made.append(about);
+    fresh.append(item);
     area |= item->sceneBoundingRect();
   }
   settleLineLabels(written);
   showUser(area);
-  return ToolResult::json({{"drawn", made}});
+  QJsonObject reply{{"drawn", made}};
+  if (!notes.isEmpty())
+    reply["notes"] = QJsonArray::fromStringList(notes);
+  addProblems(reply, fresh);
+  return ToolResult::json(reply);
 }
 
 ToolResult DrawingTools::drawDiagram(const QJsonObject &args) {
@@ -1634,6 +1691,7 @@ ToolResult DrawingTools::drawDiagram(const QJsonObject &args) {
   showUser(area);
   QJsonObject about{
       {"bounds", toJson(area)}, {"nodes", madeNodes}, {"edges", madeEdges}};
+  addProblems(about, items + written);
   if (canvas_->hasPage() && !canvas_->scene_->sceneRect().contains(area))
     about["note"] = QStringLiteral("The diagram is larger than the page and "
                                    "will be cut off when exported.");
@@ -1680,6 +1738,7 @@ ToolResult DrawingTools::edit(const QJsonObject &args) {
     ItemId label; ///< known by where it is, so noted before anything moves
   };
   QList<Planned> plan;
+  QStringList notes;
   for (int i = 0; i < wanted.size(); ++i) {
     Planned one;
     one.from = wanted.at(i).toObject();
@@ -1731,6 +1790,43 @@ ToolResult DrawingTools::edit(const QJsonObject &args) {
                 one.start || one.end;
     if (QGraphicsItem *label = Attachments::labelFor(one.item, all))
       one.label = store->idForItem(label);
+
+    // A shape that would be too small for its words is made larger.
+    const QString type = kindOf(one.item);
+    const bool fits = type == QLatin1String("rectangle") ||
+                      type == QLatin1String("ellipse") ||
+                      type == QLatin1String("diamond");
+    bool refit = false;
+    for (const char *key :
+         {"label", "width", "height", "font", "font_size", "bold"})
+      refit = refit || one.from.contains(QLatin1String(key));
+    if (fits && refit &&
+        one.item->sceneTransform().type() <= QTransform::TxTranslate) {
+      const auto *label =
+          dynamic_cast<LatexTextItem *>(Attachments::labelFor(one.item, all));
+      const QString words = one.from.contains("label")
+                                ? one.from["label"].toString()
+                            : label ? label->text()
+                                    : QString();
+      const QRectF frame = frameOf(one.item);
+      const QRectF asked(one.from["x"].toDouble(frame.x()),
+                         one.from["y"].toDouble(frame.y()),
+                         one.from["width"].toDouble(frame.width()),
+                         one.from["height"].toDouble(frame.height()));
+      if (!words.trimmed().isEmpty()) {
+        const QRectF room = roomForLabel(
+            type, asked, words, label ? label->font() : QFont(kFont, kTextSize),
+            one.look);
+        if (room != asked.normalized()) {
+          notes << grownNote(type, words, asked, room);
+          one.from["x"] = room.x();
+          one.from["y"] = room.y();
+          one.from["width"] = room.width();
+          one.from["height"] = room.height();
+          one.moves = true;
+        }
+      }
+    }
     plan.append(one);
   }
 
@@ -1870,7 +1966,14 @@ ToolResult DrawingTools::edit(const QJsonObject &args) {
   for (const Planned &one : std::as_const(plan))
     now.append(
         summary(one.item, after, Attachments::labelFor(one.item, after)));
-  return ToolResult::json({{"changed", now}});
+  QJsonObject reply{{"changed", now}};
+  if (!notes.isEmpty())
+    reply["notes"] = QJsonArray::fromStringList(notes);
+  QList<QGraphicsItem *> changed;
+  for (const Planned &one : std::as_const(plan))
+    changed.append(one.item);
+  addProblems(reply, changed);
+  return ToolResult::json(reply);
 }
 
 ToolResult DrawingTools::remove(const QJsonObject &args) {

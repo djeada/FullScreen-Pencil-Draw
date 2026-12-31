@@ -81,6 +81,14 @@ private:
   QJsonObject summary(QGraphicsItem *item, const QList<QGraphicsItem *> &all,
                       QGraphicsItem *label) const;
 
+  /// What looks untidy about @p changed, for the reply.
+  void addProblems(QJsonObject &reply,
+                   const QList<QGraphicsItem *> &changed) const;
+  /// @p box, made larger if @p words would stick out of the shape.
+  static QRectF roomForLabel(const QString &type, const QRectF &box,
+                             const QString &words, const QFont &font,
+                             const Look &look);
+
   QColor ink() const; ///< stands out from the background
   static QString parseLook(const QJsonObject &from, Look *look);
   QGraphicsItem *add(QGraphicsItem *item);

@@ -393,6 +393,7 @@ private slots:
                {"from":"login","to":"req","stroke_style":"dashed"},
                {"from":"page","to":"db"},{"from":"db","to":"page"}]})");
     QVERIFY2(!result.isError, qPrintable(textOf(result)));
+    QVERIFY2(!result.data.contains("problems"), qPrintable(textOf(result)));
     const QJsonArray nodes = result.data["nodes"].toArray();
     QCOMPARE(nodes.size(), 5);
     QCOMPARE(result.data["edges"].toArray().size(), 6);
@@ -426,8 +427,8 @@ private slots:
     UndoRedoManager history;
     canvas.setUndoRedoManager(&history);
     DrawingTools tools(&canvas, &history);
-    QVERIFY(!tools
-                 .call("draw_diagram", parse(R"({"direction":"right",
+    const ToolResult made =
+        tools.call("draw_diagram", parse(R"({"direction":"right",
       "nodes":[{"key":"gw","label":"API gateway"},{"key":"auth"},
                {"key":"orders"},{"key":"q","label":"In stock?",
                "shape":"diamond"},{"key":"db","shape":"symbol",
@@ -438,8 +439,9 @@ private slots:
                {"from":"orders","to":"db","label":"write"},
                {"from":"q","to":"mail","label":"yes"},
                {"from":"q","to":"back","label":"no"},
-               {"from":"back","to":"orders","label":"try again later"}]})"))
-                 .isError);
+               {"from":"back","to":"orders","label":"try again later"}]})"));
+    QVERIFY(!made.isError);
+    QVERIFY2(!made.data.contains("problems"), qPrintable(textOf(made)));
     QList<QRectF> taken;
     QList<QGraphicsItem *> words;
     const QList<QGraphicsItem *> all = canvas.scene()->items();
@@ -513,6 +515,102 @@ private slots:
       QCOMPARE(covered, 0);
       QCOMPARE(inkOutside, 0);
     }
+  }
+
+  void shapesMakeRoomForTheirLabels() {
+    Client client;
+    const ToolResult drawn = client.call("draw", R"({"objects":[
+      {"type":"rectangle","key":"r","x":0,"y":0,"width":400,"height":70,
+       "label":"169 shader files of its own","font_size":36},
+      {"type":"ellipse","x":500,"y":0,"width":120,"height":60,
+       "label":"Check whether the customer has paid the invoice"},
+      {"type":"diamond","x":800,"y":0,"width":100,"height":60,
+       "label":"Is the invoice paid already?"},
+      {"type":"rectangle","x":0,"y":400,"width":60,"height":60,
+       "label":"Internationalisation"}]})");
+    QVERIFY(!drawn.isError);
+    QCOMPARE(drawn.data["notes"].toArray().size(), 4);
+    QVERIFY2(!drawn.data.contains("problems"),
+             qPrintable(QString::fromUtf8(
+                 QJsonDocument(drawn.data["problems"].toArray()).toJson())));
+    const QJsonArray made = drawn.data["drawn"].toArray();
+    QVERIFY(rectOf(made[0].toObject()).height() > 70);
+    QCOMPARE(rectOf(made[0].toObject()).width(), 400.0);
+    QCOMPARE(rectOf(made[0].toObject()).center(), QPointF(200, 35));
+    QVERIFY(rectOf(made[3].toObject()).width() > 60);
+
+    // A longer label, or a smaller size, cannot leave words outside either.
+    const QJsonValue id = made[0].toObject()["id"];
+    const ToolResult shrunk = client.call(
+        "edit_objects",
+        {{"changes", QJsonArray{QJsonObject{
+                         {"id", id}, {"width", 120}, {"height", 40}}}}});
+    QVERIFY(!shrunk.isError);
+    QCOMPARE(shrunk.data["notes"].toArray().size(), 1);
+    QVERIFY(!shrunk.data.contains("problems"));
+    QVERIFY(rectOf(shrunk.data["changed"].toArray()[0].toObject()).height() >
+            40);
+
+    // A label that fits changes nothing.
+    const ToolResult fine = client.call("draw", R"({"objects":[
+      {"type":"rectangle","x":0,"y":700,"width":200,"height":80,
+       "label":"Start"}]})");
+    QVERIFY(!fine.data.contains("notes"));
+    QCOMPARE(rectOf(fine.data["drawn"].toArray()[0].toObject()),
+             QRectF(0, 700, 200, 80));
+  }
+
+  void untidyLayoutsAreReported() {
+    Client client;
+    const auto faults = [](const ToolResult &result) {
+      QStringList list;
+      for (const QJsonValue &value : result.data["problems"].toArray())
+        list << value.toString();
+      return list.join('\n');
+    };
+    const ToolResult tidy = client.call("draw", R"({"objects":[
+      {"type":"rectangle","x":0,"y":0,"width":300,"height":200},
+      {"type":"text","x":20,"y":20,"text":"Inside the box"},
+      {"type":"ellipse","x":0,"y":300,"width":300,"height":120},
+      {"type":"arrow","points":[[400,100],[600,100]],"label":"go"}]})");
+    QCOMPARE(faults(tidy), QString());
+    // Words are where they were asked for, not a margin further on.
+    const QRectF words = rectOf(client.described()["Inside the box"]);
+    QCOMPARE(words.topLeft(), QPointF(20, 20));
+
+    const ToolResult onEdge = client.call("draw", R"({"objects":[
+      {"type":"text","x":260,"y":80,"text":"across the border"}]})");
+    QVERIFY2(faults(onEdge).contains("crosses the edge of rectangle"),
+             qPrintable(faults(onEdge)));
+
+    const ToolResult onWords = client.call("draw", R"({"objects":[
+      {"type":"text","x":25,"y":22,"text":"on top of it"}]})");
+    QVERIFY2(faults(onWords).contains("overlaps"), qPrintable(faults(onWords)));
+
+    const ToolResult onText = client.call("draw", R"({"objects":[
+      {"type":"line","points":[[10,36],[200,36]]}]})");
+    QVERIFY2(faults(onText).contains("is crossed by line"),
+             qPrintable(faults(onText)));
+
+    // The whole drawing is looked at when it is described.
+    const QString all = faults(client.call("describe_drawing", "{}"));
+    QVERIFY(all.contains("crosses the edge"));
+    QVERIFY(all.contains("overlaps"));
+    QVERIFY(all.contains("is crossed by"));
+  }
+
+  void whatLeavesThePageIsReported() {
+    Client client;
+    client.drawing = client.call("new_drawing", R"({"width":400,"height":300})")
+                         .data["drawing"]
+                         .toString();
+    const ToolResult inside = client.call("draw", R"({"objects":[
+      {"type":"rectangle","x":20,"y":20,"width":100,"height":60}]})");
+    QVERIFY(!inside.data.contains("problems"));
+    const ToolResult outside = client.call("draw", R"({"objects":[
+      {"type":"text","x":340,"y":100,"text":"runs off to the right"}]})");
+    const QString said = outside.data["problems"].toArray()[0].toString();
+    QVERIFY2(said.contains("reaches off the page"), qPrintable(said));
   }
 
   void editsKeepADiagramTogether() {
