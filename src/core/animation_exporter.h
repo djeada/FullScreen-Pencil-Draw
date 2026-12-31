@@ -30,12 +30,15 @@ public:
   /// How long the pencil takes for @p items when nobody says.
   static qreal secondsFor(const QList<QGraphicsItem *> &items);
 
-  QImage frameAt(qreal time) const;
+  /// The drawing at @p time: on white, or with @p keepAlpha as transparent as
+  /// the document is.
+  QImage frameAt(qreal time, bool keepAlpha = false) const;
 
   /// The video program; empty if it is not installed.
   static QString encoder();
   static bool canWrite(const QString &fileName); ///< .mp4, .webm or .gif
-  /// @p seconds long, with @p framesPerSecond. Replaces the file.
+  /// @p seconds long, with @p framesPerSecond. Replaces the file. A .webm keeps
+  /// a see-through page; the other formats are on white and say so.
   ExportResult write(const QString &fileName, int framesPerSecond,
                      qreal seconds) const;
 

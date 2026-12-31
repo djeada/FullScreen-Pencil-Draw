@@ -66,7 +66,7 @@ service that runs the assistant.
 |---|---|
 | `new_drawing`, `open_drawing`, `list_drawings`, `close_drawing` | Handles for drawings. The handle `window` is the drawing open in the app |
 | `save_drawing` | Save as `.fspd`, or export to PNG, JPEG, WebP, TIFF, BMP, PDF or SVG. Replaces a file only if told to |
-| `export_animation` | A video (MP4, WebM or GIF) in which the drawing draws itself, with the timing you give. Needs [ffmpeg](https://ffmpeg.org) |
+| `export_animation` | A video (MP4, WebM or GIF) in which the drawing draws itself, with the timing you give. WebM keeps a transparent background. Needs [ffmpeg](https://ffmpeg.org) |
 | `describe_drawing` | The objects with their ids, places, texts and connections |
 | `view_drawing` | A picture of the drawing or a part of it |
 | `draw` | Rectangles, ellipses, diamonds, polygons, lines, arrows, curves, text, pictures and symbols |

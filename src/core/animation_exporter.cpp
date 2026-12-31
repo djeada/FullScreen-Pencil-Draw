@@ -19,7 +19,7 @@ qreal eased(qreal t) {
   return 0.4 * t + 0.6 * soft;
 }
 
-QStringList codecFor(const QString &ending) {
+QStringList codecFor(const QString &ending, bool keepAlpha) {
   if (ending == QLatin1String("gif"))
     return {QStringLiteral("-vf"),
             QStringLiteral("split[a][b];[a]palettegen[p];[b][p]paletteuse")};
@@ -27,7 +27,8 @@ QStringList codecFor(const QString &ending) {
   QStringList codec{QStringLiteral("-vf"),
                     QStringLiteral("scale=out_color_matrix=bt709"),
                     QStringLiteral("-pix_fmt"),
-                    QStringLiteral("yuv420p"),
+                    keepAlpha ? QStringLiteral("yuva420p")
+                              : QStringLiteral("yuv420p"),
                     QStringLiteral("-colorspace"),
                     QStringLiteral("bt709"),
                     QStringLiteral("-color_primaries"),
@@ -89,14 +90,16 @@ bool AnimationExporter::changesBetween(qreal from, qreal to) const {
   });
 }
 
-QImage AnimationExporter::frameAt(qreal time) const {
+QImage AnimationExporter::frameAt(qreal time, bool keepAlpha) const {
   DocumentExporter now = document_;
   now.setProgress([this, time](const QGraphicsItem *item) {
     return progressOf(item, time);
   });
   const QImage picture =
       now.renderImage(area_, size_, QImage::Format_ARGB32_Premultiplied);
-  // Video knows no transparency.
+  if (keepAlpha)
+    return picture.convertToFormat(QImage::Format_ARGB32);
+  // Most video knows no transparency.
   QImage opaque(size_, QImage::Format_RGB32);
   opaque.fill(Qt::white);
   QPainter(&opaque).drawImage(0, 0, picture);
@@ -118,6 +121,9 @@ ExportResult AnimationExporter::write(const QString &fileName,
                                       qreal seconds) const {
   ExportResult result;
   const QFileInfo file(fileName);
+  const QString ending = file.suffix().toLower();
+  const bool seeThrough = document_.background().alpha() < 255;
+  const bool keepAlpha = seeThrough && ending == QLatin1String("webm");
   // Written beside its place first: a failed export leaves an old file alone.
   const QString unfinished =
       file.dir().filePath(QStringLiteral(".%1.unfinished.%2")
@@ -130,11 +136,12 @@ ExportResult AnimationExporter::write(const QString &fileName,
           QStringLiteral("-loglevel"), QStringLiteral("error"),
           QStringLiteral("-y"), QStringLiteral("-f"),
           QStringLiteral("rawvideo"), QStringLiteral("-pix_fmt"),
-          QStringLiteral("bgr0"), QStringLiteral("-s"),
+          keepAlpha ? QStringLiteral("bgra") : QStringLiteral("bgr0"),
+          QStringLiteral("-s"),
           QStringLiteral("%1x%2").arg(size_.width()).arg(size_.height()),
           QStringLiteral("-r"), QString::number(framesPerSecond),
           QStringLiteral("-i"), QStringLiteral("-")}
-          << codecFor(file.suffix().toLower()) << unfinished);
+          << codecFor(ending, keepAlpha) << unfinished);
   if (!program.waitForStarted()) {
     result.error = QStringLiteral("ffmpeg could not be started: %1")
                        .arg(program.errorString());
@@ -146,7 +153,7 @@ ExportResult AnimationExporter::write(const QString &fileName,
   for (int i = 0; i < frames; ++i) {
     const qreal now = qreal(i) / framesPerSecond;
     if (frame.isNull() || changesBetween(before, now))
-      frame = frameAt(now);
+      frame = frameAt(now, keepAlpha);
     before = now;
     for (int y = 0; y < frame.height(); ++y)
       program.write(reinterpret_cast<const char *>(frame.constScanLine(y)),
@@ -173,6 +180,9 @@ ExportResult AnimationExporter::write(const QString &fileName,
     result.error = QStringLiteral("Could not write %1.").arg(fileName);
     return result;
   }
+  if (seeThrough && !keepAlpha)
+    result.warnings << QStringLiteral(
+        "The page of this video is white: only a .webm stays transparent.");
   result.ok = true;
   return result;
 }

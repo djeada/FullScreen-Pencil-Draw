@@ -95,7 +95,7 @@
     {
       "name": "export_animation",
       "title": "Export as a video",
-      "description": "Write a video in which the drawing draws itself: lines and outlines are followed, then shapes are filled and text is written; pictures and symbols fade in. By default the objects come one after the other in the order they were drawn. Not for \"window\". Needs the program ffmpeg.",
+      "description": "Write a video in which the drawing draws itself: lines and outlines are followed, then shapes are filled and text is written; pictures and symbols fade in. By default the objects come one after the other in the order they were drawn. A .webm keeps a transparent background; .mp4 and .gif have a white one. Not for \"window\". Needs the program ffmpeg.",
       "inputSchema": {
         "type": "object", "additionalProperties": false, "required": ["drawing", "path"],
         "properties": {
