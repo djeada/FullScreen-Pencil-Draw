@@ -217,10 +217,10 @@ QRectF roomFor(const QString &type, const QRectF &box, LatexTextItem &words) {
     } else {
       size = (size * 1.08).expandedTo(size + QSizeF(4, 4));
     }
-    size = QSizeF(std::ceil(size.width()), std::ceil(size.height()));
-    const QPointF corner =
-        now.center() - QPointF(size.width(), size.height()) / 2;
-    now = QRectF(QPointF(std::floor(corner.x()), std::floor(corner.y())), size);
+    // As much on each side, so that the middle stays exactly where it was.
+    const qreal dx = std::ceil((size.width() - now.width()) / 2);
+    const qreal dy = std::ceil((size.height() - now.height()) / 2);
+    now.adjust(-dx, -dy, dx, dy);
   }
   return now;
 }
